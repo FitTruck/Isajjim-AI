@@ -380,7 +380,7 @@ await send_callback(estimate_id, result_data=FurniturePipeline.to_json_response(
 async def send_callback(estimate_id, result_data=None, error=None) -> bool:
     url = CALLBACK_URL_TEMPLATE.replace("{estimateId}", str(estimate_id))
     payload = {"error": error} if error else (result_data or {"error": "Unknown error"})
-    headers = {"X_INTERNAL_TOKEN": X_INTERNAL_TOKEN}
+    headers = {"X-Internal-Token": X_INTERNAL_TOKEN}
     for attempt in range(CALLBACK_RETRY_COUNT + 1):
         async with aiohttp.ClientSession(timeout=...) as session:
             async with session.post(url, json=payload, headers=headers) as response:
@@ -391,7 +391,7 @@ async def send_callback(estimate_id, result_data=None, error=None) -> bool:
 ```
 
 - URL 템플릿: `https://api.isajjim.kro.kr/api/v1/estimates/{estimateId}/callback` (default).
-- 인증: `X_INTERNAL_TOKEN` 헤더 (env `AUTH_TOKEN`). 백엔드의 `auth.internal-token`과 일치해야 함.
+- 인증: `X-Internal-Token` 헤더 (env `AUTH_TOKEN`). 백엔드의 `auth.internal-token`과 일치해야 함.
 - 재시도: `CALLBACK_RETRY_COUNT + 1`회 (default 2회 = 1회 재시도).
 - 실패는 로그만 남기고 `False` 반환 (요청자에게 별도 알림 없음 — async 모드 한계).
 
@@ -472,6 +472,7 @@ URL ─▶ ImageFetcher.fetch_async ─▶ PIL.Image (RGB)
 | `DEPTH_DA2_MODEL` | `depth-anything/Depth-Anything-V2-Small-hf` | `ai/config.py:19` | HF repo id |
 | `BOXER_REPO_PATH` | `<repo>/boxer` | `ai/config.py:27` | `facebookresearch/boxer` 클론 경로 (기본 위치에 클론 시 생략 가능) |
 | `BOXER_CHECKPOINT` | (없음) | `ai/config.py:31` | BoxerNet 체크포인트(`.ckpt`) 절대 경로 — **필수**. 파일명에 구성 해시가 붙어 버전마다 다름 (예: `boxernet_hw960in4x6d768-3e37cfc4.ckpt`) |
+| `PIPELINE_MODE` | `boxer` | `ai/config.py` | `boxer`(실제 모델) 또는 `fake`(E2E용: 이미지 다운로드·콜백은 실제, 추론만 고정 결과). 그 외 값이면 기동 실패 |
 | `DEVICES` | (없음) | `ai/config.py:34` | 예: `cuda:0,cuda:1` (최우선) |
 | `GPU_IDS` | (없음) | `ai/config.py:35` | 예: `0,1,2,3` → `cuda:N` 확장 |
 | `ENABLE_MULTI_GPU` | `true` | `ai/config.py:36` | false면 단일 GPU만 |
@@ -480,7 +481,7 @@ URL ─▶ ImageFetcher.fetch_async ─▶ PIL.Image (RGB)
 | `CALLBACK_URL_TEMPLATE` | `https://api.isajjim.kro.kr/.../{estimateId}/callback` | `api/config.py:28` | 백엔드 콜백 URL |
 | `CALLBACK_TIMEOUT_SECONDS` | `30` | `api/config.py:32` | 콜백 HTTP timeout |
 | `CALLBACK_RETRY_COUNT` | `1` | `api/config.py:33` | 콜백 재시도 횟수 |
-| `AUTH_TOKEN` | `""` | `api/config.py:36` | 백엔드 `X_INTERNAL_TOKEN` |
+| `AUTH_TOKEN` | `""` | `api/config.py:37` | 백엔드 `X-Internal-Token` 헤더 |
 | `LOG_LEVEL` | `INFO` | `api/app.py:22` | 로깅 레벨 |
 
 ### 7.2 디바이스 검출 로직 (`ai/config.py:38-50`)
