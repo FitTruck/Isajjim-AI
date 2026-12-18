@@ -1,0 +1,23 @@
+name: E2E
+
+# 이 PR 코드와 나머지 두 저장소의 기본 브랜치를 함께 띄워 E2E를 실행한다.
+# 결과는 PR에 표시만 하고 머지를 막지 않는다. 실행 정의: FitTruck/isajjim-e2e
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+concurrency:
+  group: e2e-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    uses: FitTruck/isajjim-e2e/.github/workflows/e2e.yml@main
+    with:
+      ai_repo: ${{ github.event.pull_request.head.repo.full_name }}
+      ai_ref: ${{ github.event.pull_request.head.sha }}
