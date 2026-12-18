@@ -61,18 +61,21 @@ async def lifespan(app: FastAPI):
             logger.info("  CUDA capability       : %s", torch.cuda.get_device_capability(0))
     except Exception as e:
         logger.warning("  torch/CUDA info unavailable: %s", e)
+    from ai.config import Config
+
+    # An unknown mode is a deployment error: refuse to start instead of serving nothing.
+    logger.info("  pipeline mode         : %s", Config.pipeline_mode())
     logger.info("=" * 64)
 
     try:
-        from ai.config import Config
         from ai.gpu import initialize_gpu_pool
-        from ai.pipeline import FurniturePipeline
+        from ai.pipeline import create_pipeline
 
         devices = Config.get_available_devices() or ["cpu"]
         logger.info("Initializing GPU pool on devices: %s", devices)
         pool = initialize_gpu_pool(devices)
         await pool.initialize_pipelines(
-            lambda device: FurniturePipeline(device=device),
+            create_pipeline,
             skip_on_error=True,
         )
         ready = [d for d in devices if pool.has_pipeline(d)]
