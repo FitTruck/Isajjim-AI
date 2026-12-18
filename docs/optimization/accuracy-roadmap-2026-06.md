@@ -47,7 +47,7 @@
 - **class-aware NMS + 클래스별 threshold**: 최다 보정 클래스(cushion 9·lamp 7·pillow 4)가 과탐·중복 출처와 겹침. 현재 class-agnostic IoU 0.5 단일값(`2_owlv2_2d_detection.py:41`).
 
 ### P5. depth 백엔드 A/B — P0에서 bias≠1로 판정될 때
-- 후보: **MoGe-2**(metric point map 직접 출력 → sdp 직결 + focal 제공), UniDepth v2, Metric3D v2. `DEPTH_BACKEND` 스위치 구조가 이미 있어 추가 비용 낮음.
+- 후보: **MoGe-2**(metric point map 직접 출력 → sdp 직결 + focal 제공), UniDepth v2, Metric3D v2. `DEPTH_BACKEND` 스위치는 2026-12 정리에서 제거됨(Depth Pro 단일화) — 도입 시 `DepthEstimator`에 백엔드 분기를 다시 추가.
 - DA2 폴백(진단 #8)은 metric 무의미 → 폴백 시 치수 신뢰 불가 플래그(또는 prior-only 응답) 권장.
 
 ### P6. 추론 앙상블 실험 (분산 감소)

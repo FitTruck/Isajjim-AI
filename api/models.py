@@ -19,11 +19,3 @@ class AnalyzeFurnitureRequest(BaseModel):
     estimate_id: int
     image_urls: List[ImageUrlItem] = Field(..., min_length=1, max_length=20)
 
-
-class AnalyzeFurnitureSingleRequest(BaseModel):
-    image_url: str
-
-
-class AnalyzeFurnitureBase64Request(BaseModel):
-    image: str
-    enable_3d: bool = True

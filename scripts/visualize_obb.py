@@ -58,7 +58,7 @@ def main() -> int:
     from ai.pipeline import BoxerLifter, DepthEstimator, Owlv2Detector
     from ai.pipeline.furniture_pipeline import _dims_mm
 
-    log.info("Device=%s  depth_backend=%s", Config.get_default_device(), Config.DEPTH_BACKEND)
+    log.info("Device=%s  depth_model=%s", Config.get_default_device(), Config.DEPTH_PRO_MODEL)
     log.info("Boxer ckpt=%s (exists=%s)", Config.BOXER_CHECKPOINT,
              os.path.exists(Config.BOXER_CHECKPOINT or ""))
 

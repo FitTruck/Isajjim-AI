@@ -316,11 +316,11 @@ def main() -> None:
     from ai.config import Config
     from ai.pipeline import FurniturePipeline
 
-    log.info("Device: %s | Depth backend: %s", Config.get_default_device(), Config.DEPTH_BACKEND)
+    log.info("Device: %s | Depth model: %s", Config.get_default_device(), Config.DEPTH_PRO_MODEL)
     log.info("Boxer ckpt: %s (exists=%s)", Config.BOXER_CHECKPOINT,
              os.path.exists(Config.BOXER_CHECKPOINT or ""))
     t0 = time.time()
-    pipe = FurniturePipeline(enable_3d=True)
+    pipe = FurniturePipeline()
     log.info("Pipeline ready in %.1fs", time.time() - t0)
 
     grav_est = None

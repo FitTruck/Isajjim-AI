@@ -15,13 +15,8 @@ class Config:
     OWLV2_CHUNK_SIZE: int = int(os.environ.get("OWLV2_CHUNK_SIZE", "256"))
     OWLV2_CLASSES_CSV: Optional[str] = os.environ.get("OWLV2_CLASSES_CSV")
 
-    # ---------------- Depth estimation ----------------
-    # DEPTH_BACKEND: "depthpro" (default, metric + focal length) | "da2" (lighter fallback)
-    DEPTH_BACKEND: str = os.environ.get("DEPTH_BACKEND", "depthpro").lower()
+    # ---------------- Depth estimation (Depth Pro) ----------------
     DEPTH_PRO_MODEL: str = os.environ.get("DEPTH_PRO_MODEL", "apple/DepthPro-hf")
-    DEPTH_DA2_MODEL: str = os.environ.get(
-        "DEPTH_DA2_MODEL", "depth-anything/Depth-Anything-V2-Small-hf"
-    )
 
     # Clamp BoxerNet output dims to per-class physical ranges (ai/pipeline/dimension_bounds.py).
     SANITIZE_DIMENSIONS: bool = os.environ.get("SANITIZE_DIMENSIONS", "true").lower() == "true"
@@ -53,23 +48,17 @@ class Config:
         return Config.PIPELINE_MODE
 
     # ---------------- Device pool ----------------
-    # Explicit override: DEVICES="cuda:0,cuda:1" / "mps" / "cpu" (highest precedence)
-    # Legacy: GPU_IDS="0,1,2,3" → expanded to "cuda:N,..."
-    # Otherwise auto-detect CUDA → MPS → CPU.
+    # DEVICES="cuda:0,cuda:1" / "mps" / "cpu" overrides auto-detection
+    # (all CUDA GPUs -> MPS -> CPU).
     DEVICES: Optional[str] = os.environ.get("DEVICES")
-    GPU_IDS: Optional[str] = os.environ.get("GPU_IDS")
-    ENABLE_MULTI_GPU: bool = os.environ.get("ENABLE_MULTI_GPU", "true").lower() == "true"
 
     @staticmethod
     def get_available_devices() -> List[str]:
         """Return device strings to allocate to the GPU pool."""
         if Config.DEVICES:
             return [d.strip() for d in Config.DEVICES.split(",") if d.strip()]
-        if Config.GPU_IDS:
-            return [f"cuda:{i.strip()}" for i in Config.GPU_IDS.split(",") if i.strip()]
         if torch.cuda.is_available():
-            count = torch.cuda.device_count() if Config.ENABLE_MULTI_GPU else 1
-            return [f"cuda:{i}" for i in range(count)]
+            return [f"cuda:{i}" for i in range(torch.cuda.device_count())]
         if torch.backends.mps.is_available():
             return ["mps"]
         return ["cpu"]

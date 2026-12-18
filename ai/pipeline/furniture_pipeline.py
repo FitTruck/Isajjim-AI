@@ -85,15 +85,10 @@ class PipelineResult:
 class FurniturePipeline:
     """End-to-end furniture detection + 3D lifting via Boxer."""
 
-    def __init__(
-        self,
-        device: Optional[str] = None,
-        enable_3d: bool = True,
-    ) -> None:
+    def __init__(self, device: Optional[str] = None) -> None:
         self.device = device  # "cuda:0" / "mps" / "cpu" / None (auto)
-        self.enable_3d = enable_3d
 
-        # Lazy import keeps startup quick when only sub-features are exercised.
+        # Deferred: ai.pipeline imports this module.
         from ai.pipeline import (
             BoxerLifter,
             DepthEstimator,
@@ -103,11 +98,8 @@ class FurniturePipeline:
 
         self.fetcher = ImageFetcher()
         self.detector = Owlv2Detector(device=device)
-        self.depth_model: Optional[DepthEstimator] = None
-        self.boxer: Optional[BoxerLifter] = None
-        if enable_3d:
-            self.depth_model = DepthEstimator(device=device)
-            self.boxer = BoxerLifter(device=device)
+        self.depth_model = DepthEstimator(device=device)
+        self.boxer = BoxerLifter(device=device)
 
     # ------------------------------------------------------------------
     # Single image
@@ -136,13 +128,9 @@ class FurniturePipeline:
         image: Image.Image,
         image_id: Optional[int] = None,
         image_url: Optional[str] = None,
-        enable_3d: Optional[bool] = None,
     ) -> PipelineResult:
-        use_3d = self.enable_3d if enable_3d is None else enable_3d
         tag = f"img_id={image_id} dev={self.device}"
-        logger.info(
-            "[pipeline] %s start: size=%s use_3d=%s", tag, image.size, use_3d
-        )
+        logger.info("[pipeline] %s start: size=%s", tag, image.size)
 
         logger.info("[pipeline] %s stage=OWLv2.detect ...", tag)
         _flush_logs()
@@ -160,38 +148,36 @@ class FurniturePipeline:
 
         labels: List[str] = list(det["labels"])
 
-        obb_by_idx: Dict[int, Any] = {}
-        if use_3d and self.boxer is not None and self.depth_model is not None:
-            logger.info("[pipeline] %s stage=Depth.estimate ...", tag)
-            _flush_logs()
-            t0 = time.perf_counter()
-            depth_result = self.depth_model.estimate(image)
-            logger.info(
-                "[pipeline] %s stage=Depth.estimate done: focal_px=%s (%.2fs)",
-                tag,
-                getattr(depth_result, "focal_length_px", None),
-                time.perf_counter() - t0,
-            )
-            _flush_logs()
+        logger.info("[pipeline] %s stage=Depth.estimate ...", tag)
+        _flush_logs()
+        t0 = time.perf_counter()
+        depth_result = self.depth_model.estimate(image)
+        logger.info(
+            "[pipeline] %s stage=Depth.estimate done: focal_px=%s (%.2fs)",
+            tag,
+            getattr(depth_result, "focal_length_px", None),
+            time.perf_counter() - t0,
+        )
+        _flush_logs()
 
-            logger.info("[pipeline] %s stage=Boxer.lift (%d boxes) ...", tag, len(det["boxes"]))
-            _flush_logs()
-            t0 = time.perf_counter()
-            obbs = self.boxer.lift(
-                image=image,
-                bboxes_xyxy=det["boxes"],
-                labels=labels,
-                depth=depth_result.depth,
-                focal_length_px=depth_result.focal_length_px,
-            )
-            logger.info(
-                "[pipeline] %s stage=Boxer.lift done: %d obbs (%.2fs)",
-                tag,
-                len(obbs),
-                time.perf_counter() - t0,
-            )
-            _flush_logs()
-            obb_by_idx = {obb.input_index: obb for obb in obbs}
+        logger.info("[pipeline] %s stage=Boxer.lift (%d boxes) ...", tag, len(det["boxes"]))
+        _flush_logs()
+        t0 = time.perf_counter()
+        obbs = self.boxer.lift(
+            image=image,
+            bboxes_xyxy=det["boxes"],
+            labels=labels,
+            depth=depth_result.depth,
+            focal_length_px=depth_result.focal_length_px,
+        )
+        logger.info(
+            "[pipeline] %s stage=Boxer.lift done: %d obbs (%.2fs)",
+            tag,
+            len(obbs),
+            time.perf_counter() - t0,
+        )
+        _flush_logs()
+        obb_by_idx: Dict[int, Any] = {obb.input_index: obb for obb in obbs}
 
         objects: List[DetectedObject] = []
         for i, box in enumerate(det["boxes"]):
@@ -215,35 +201,6 @@ class FurniturePipeline:
         logger.info("[pipeline] %s complete: %d objects", tag, len(objects))
         _flush_logs()
         return PipelineResult(image_id=image_id, image_url=image_url, objects=objects)
-
-    # ------------------------------------------------------------------
-    # Batch fallback (used only when no GPU pool is available — single pipeline
-    # serializes the work). The GPU pool path in routes/furniture.py dispatches
-    # each image to its own device-bound pipeline instead.
-    # ------------------------------------------------------------------
-    async def process_multiple_images(
-        self,
-        image_items: List[Tuple[int, str]],
-    ) -> List[PipelineResult]:
-        async def _one(image_id: int, url: str) -> PipelineResult:
-            return await self.process_single_image(url, image_id=image_id)
-
-        tasks = [_one(iid, url) for iid, url in image_items]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        out: List[PipelineResult] = []
-        for item, res in zip(image_items, results):
-            if isinstance(res, Exception):
-                out.append(
-                    PipelineResult(
-                        image_id=item[0],
-                        image_url=item[1],
-                        error=f"{type(res).__name__}: {res}",
-                    )
-                )
-            else:
-                out.append(res)
-        return out
 
     # ------------------------------------------------------------------
     # JSON response format (Isajjim-AI TDD, sans ply_url / type fields)

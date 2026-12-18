@@ -32,7 +32,7 @@ boxer-Isajjim/
 │   └── pipeline/
 │       ├── 1_images_fetch.py       # Firebase URL → PIL
 │       ├── 2_owlv2_2d_detection.py # OWLv2 텍스트-프롬프트 탐지
-│       ├── 3_depth_estimation.py   # Depth Pro (default) / Depth Anything V2 fallback
+│       ├── 3_depth_estimation.py   # Depth Pro (metric depth + focal)
 │       ├── 4_boxer.py              # BoxerNet 3D OBB lifting
 │       ├── furniture_pipeline.py   # 오케스트레이터
 │       └── lvisplus_classes.csv    # OWLv2 프롬프트 어휘 (95개 가구/물품)
@@ -88,13 +88,10 @@ export BOXER_CHECKPOINT="$PWD/boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt"
 | `OWLV2_CONFIDENCE` | `0.25` | 탐지 confidence threshold |
 | `OWLV2_CHUNK_SIZE` | `256` | 텍스트 프롬프트 chunk 크기 |
 | `OWLV2_CLASSES_CSV` | (없음 → `ai/pipeline/lvisplus_classes.csv`) | 어휘 CSV 경로 override |
-| `DEPTH_BACKEND` | `depthpro` | `depthpro` (Apple, metric + 초점거리 출력) 또는 `da2` (Depth Anything V2, 가볍지만 초점거리 없음) |
 | `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | Depth Pro HF 가중치 |
-| `DEPTH_DA2_MODEL` | `depth-anything/Depth-Anything-V2-Small-hf` | DA V2 HF 가중치 |
 | `BOXER_CHECKPOINT` | **(필수, 기본값 없음)** | BoxerNet 체크포인트 절대 경로 (예: `.../boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt`). 미설정 시 3D 치수가 모두 `0` |
 | `BOXER_REPO_PATH` | `./boxer` (repo 루트 기준) | 클론한 facebookresearch/boxer 경로. 기본 위치에 클론했다면 생략 가능 |
-| `ENABLE_MULTI_GPU` | `true` | 모든 GPU 자동 검출 |
-| `GPU_IDS` | (auto) | 예: `0,1,2,3` |
+| `DEVICES` | (auto: 모든 CUDA GPU → MPS → CPU) | 예: `cuda:0,cuda:1` |
 | `CALLBACK_URL_TEMPLATE` | `https://api.isajjim.kro.kr/api/v1/estimates/{estimateId}/callback` | 비동기 결과 callback URL |
 | `PIPELINE_MODE` | `boxer` | `fake`면 모델 없이 고정 결과를 반환(통합 E2E 전용, [isajjim-e2e](https://github.com/FitTruck/isajjim-e2e)) |
 | `AUTH_TOKEN` | (필수) | 백엔드 `X-Internal-Token` 헤더에 실리는 공유 시크릿. Isajjim-Backend의 `auth.internal-token`과 동일해야 함 |
@@ -160,9 +157,8 @@ uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level info
 > 모든 치수는 **mm**, 부피는 **m³**. boxer가 metric 단위로 직접 출력하므로
 > 백엔드의 fallback 변환이 거의 트리거되지 않는다.
 
-### `POST /analyze-furniture-single` — 단일 URL 동기 분석
-### `POST /analyze-furniture-base64` — base64 이미지 동기 분석
-### `POST /detect-furniture` — 탐지만 (3D 생략)
+GPU 풀에 준비된 파이프라인이 없으면 `{"error": "AI pipeline is not ready"}`를 callback으로 보낸다.
+
 ### `GET /health`, `GET /gpu-status`
 
 ---
@@ -175,7 +171,7 @@ pytest --cov=ai --cov=api          # 커버리지
 python tests/e2e_pipeline.py ai/imgs/img.png   # OWLv2 + Depth Pro + BoxerNet 풀 스택 스모크
 ```
 
-모델 weight 없이 통과하는 테스트: `test_api.py`, `test_gpu_pool.py`, `test_image_fetcher.py`.
+모델 weight 없이 통과하는 테스트: `tests/test_*.py` 전부 (`e2e_pipeline.py`만 가중치 필요).
 실제 추론 검증은 boxer 체크포인트 + Depth Pro 가중치가 있는 환경에서 `e2e_pipeline.py`로 수행.
 
 ---
@@ -189,7 +185,7 @@ URL → PIL Image
 OWLv2 (LVIS+ CSV 프롬프트, chunked + NMS)  ───→  bbox (xyxy), label, score
    │
    ▼
-Depth Pro (or DA V2)  ───→  (H, W) metric depth  + focal_length_px (Pro only)
+Depth Pro  ───→  (H, W) metric depth  + focal_length_px
    │
    ▼
 BoxerNet ( img + predicted intrinsics + identity pose + sparse 3D pts + bb2d )
