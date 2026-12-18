@@ -31,11 +31,6 @@ class TestHealth:
 
 
 class TestAnalyzeFurniture:
-    def test_invalid_base64_returns_400(self, client):
-        r = client.post("/analyze-furniture-base64", json={"image": "not-base64!@#"})
-        assert r.status_code == 400
-        assert "Invalid" in r.json().get("error", "")
-
     def test_empty_image_urls_rejected(self, client):
         # Pydantic min_length=1 → 422
         r = client.post("/analyze-furniture", json={"estimate_id": 1, "image_urls": []})

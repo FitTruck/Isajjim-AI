@@ -44,13 +44,13 @@ def main():
 
     log.info("Device: %s", Config.get_default_device())
     log.info("Devices pool: %s", Config.get_available_devices())
-    log.info("Depth backend: %s", Config.DEPTH_BACKEND)
+    log.info("Depth model: %s", Config.DEPTH_PRO_MODEL)
     log.info("Boxer ckpt: %s (exists=%s)", Config.BOXER_CHECKPOINT,
              os.path.exists(Config.BOXER_CHECKPOINT or ""))
 
     t0 = time.time()
     log.info("Initializing FurniturePipeline (loading all 3 models)...")
-    pipe = FurniturePipeline(enable_3d=True)
+    pipe = FurniturePipeline()
     log.info("Pipeline ready in %.1fs", time.time() - t0)
 
     log.info("Loading test image: %s", image_path)

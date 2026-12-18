@@ -31,7 +31,7 @@ RUN python -m pip install --upgrade pip setuptools wheel \
     "torch==${TORCH_VERSION}" \
     "torchvision==${TORCHVISION_VERSION}" \
     && python -m pip install -r requirements.txt \
-    && python -c "from transformers import AutoImageProcessor, AutoModelForDepthEstimation, Owlv2ForObjectDetection, Owlv2Processor"
+    && python -c "from transformers import DepthProForDepthEstimation, DepthProImageProcessorFast, Owlv2ForObjectDetection, Owlv2Processor"
 
 COPY . .
 COPY docker/entrypoint.sh /usr/local/bin/boxer-entrypoint

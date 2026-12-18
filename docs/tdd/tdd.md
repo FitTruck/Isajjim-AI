@@ -14,9 +14,9 @@
 - **차별점**: SAM-3D + Gaussian Splat 기반 파이프라인 (Isajjim-AI)과 달리,
   Meta `BoxerNet`이 직접 metric 단위의 3D OBB를 출력한다.
   → PLY 파일 생성·GCS 업로드·`ply_url` 응답 필드 모두 제거됨.
-- **입력**: Firebase Storage URL (다중 이미지) 또는 base64 단일 이미지.
+- **입력**: Firebase Storage URL (다중 이미지).
 - **출력**: `{label, width(mm), depth(mm), height(mm), center_x, center_y}` 리스트.
-- **호출 모델**: 비동기 callback(`/analyze-furniture`) + 동기(`*-single`, `*-base64`, `/detect-furniture`).
+- **호출 모델**: 비동기 callback(`/analyze-furniture`) 하나. 백엔드가 쓰는 유일한 분석 엔드포인트다.
 
 ---
 
@@ -91,15 +91,12 @@ class DetectedObject:
 
 `FurniturePipeline.__init__()`는 디바이스 문자열을 받아 `Owlv2Detector`,
 `DepthEstimator`, `BoxerLifter`를 모두 동일 디바이스에 로드한다.
-`enable_3d=False`일 경우 depth/boxer를 건너뛰고 detector 결과만 사용.
 
 처리 진입점은 2개:
 - `process_single_image(url, image_id)` — URL fetch + `process_pil` 위임.
-- `process_pil(image, …, enable_3d=None)` — 디스크/네트워크 I/O 없는 순수 추론.
-  `enable_3d` 인자로 호출별 3D 단계 on/off (풀에서 빌려온 파이프라인을 재로드 없이
-  detect-only로도 사용 가능).
+- `process_pil(image, …)` — 디스크/네트워크 I/O 없는 순수 추론.
 
-흐름 (3D 활성 시):
+흐름:
 
 1. `Owlv2Detector.detect()` → 큐레이션된 LVIS+ 클래스로 chunked OWLv2 추론,
    chunk 간 class-agnostic NMS 병합.
@@ -139,38 +136,30 @@ self.prompts = [f"a photo of a {lbl}" for lbl in self.display_labels]
 3. 모든 chunk 결과를 합친 뒤 class-agnostic NMS (`IoU=0.5`)로 중복 제거.
 4. `confidence` 임계값 `OWLV2_CONFIDENCE` (기본 0.25).
 
-반환 dict 키 (검출기 공통 출력 계약, `ai/pipeline/detection_common.py`의
-`empty_detections` / `merge_chunks_nms`):
+반환 dict 키 (`2_owlv2_2d_detection.py`의 `empty_detections` / `merge_chunks_nms`):
 - `boxes` (N,4) xyxy float32
 - `scores` (N,) float32
 - `labels` (list[str]) 공백 정규화된 LVIS 라벨
 
 ### 3.4 Stage 3 — `DepthEstimator` (`ai/pipeline/3_depth_estimation.py`)
 
-전략 패턴으로 두 backend 지원:
+Apple Depth Pro(`apple/DepthPro-hf`)만 사용한다. metric depth와 **focal length**를
+함께 예측하므로 BoxerNet에 실제 intrinsics를 넘길 수 있다.
 
-| Backend | 모델 | 특징 |
-|---------|------|------|
-| `depthpro` (default) | `apple/DepthPro-hf` | metric depth + **focal length** 동시 예측 → BoxerNet에 실제 intrinsics 전달 가능 |
-| `da2` | `depth-anything/Depth-Anything-V2-Small-hf` | 더 가벼움, focal length 없음, depth는 up-to-scale → 10m로 normalize |
-
-`DepthResult` 공통 인터페이스:
+`DepthResult`:
 
 ```python
 # 3_depth_estimation.py:28-31
 @dataclass
 class DepthResult:
     depth: np.ndarray             # (H, W) float32, meters
-    focal_length_px: Optional[float] = None   # Depth Pro only
+    focal_length_px: Optional[float] = None
 ```
 
-**Backend 빌드 + 폴백** (`_build_backend`, `:130-139`): DepthPro 로드 실패 시
-자동으로 Depth Anything V2로 폴백.
-
-`AutoImageProcessor` / `AutoModelForDepthEstimation`을 직접 사용한다 — 일부
-torch/transformers dev 조합에서 깨지는 `transformers.pipelines` import를 의도적으로 회피.
-
-DA V2 출력은 up-to-scale이므로 `:103-105`에서 max로 나눠 0~10m 범위로 rescale.
+**로드 실패 시 폴백 없음**: 예전엔 Depth Anything V2(up-to-scale depth를 max=10m로
+늘린 가짜 metric)로 조용히 대체해 틀린 치수가 정상 응답처럼 나갔다. 지금은 로드
+예외가 그대로 올라가 해당 디바이스 파이프라인 초기화가 실패하고, `/gpu-status`의
+`pipelines_initialized`로 드러난다.
 
 > 카메라 좌표계 unprojection 로직은 BoxerLifter 내부의 `_depth_to_sdp`에서 직접
 > 수행하며, DepthEstimator는 depth + focal length만 제공한다.
@@ -328,35 +317,16 @@ class AnalyzeFurnitureRequest(BaseModel):
 ```
 
 - `min_length=1` / `max_length=20` 검증 → 빈 리스트 또는 21개 이상은 Pydantic 422 응답.
-- `AnalyzeFurnitureBase64Request.enable_3d: bool = True` — 3D 단계 스킵 옵션.
 
 ### 5.3 라우트 (`api/routes/furniture.py`)
 
 | Endpoint | 모드 | 처리 |
 |----------|------|------|
 | `POST /analyze-furniture` | 비동기 + callback | `BackgroundTasks`에 등록 → 즉시 `{"status":"processing"}` 응답 |
-| `POST /analyze-furniture-single` | 동기 | 단일 URL fetch + 추론, JSON 응답 |
-| `POST /analyze-furniture-base64` | 동기 | base64 디코드 + (옵션: `enable_3d=False`) 추론 |
-| `POST /detect-furniture` | 동기 | 탐지만 (`enable_3d=False`) + `processing_time_seconds` 동봉 |
 | `GET /health` | sync | `{"status":"healthy","device":...}` |
 | `GET /gpu-status` | sync | `pool.get_status()` |
 
-**파이프라인 borrow 패턴** (`_borrow_pipeline`, `:36-53`):
-
-```python
-@asynccontextmanager
-async def _borrow_pipeline(task_id):
-    pool = get_gpu_pool()  # 또는 None
-    if pool and any(pool.has_pipeline(d) for d in pool.devices):
-        async with pool.pipeline_context(task_id=task_id) as (device, pipeline):
-            yield pipeline, device
-        return
-    # Fallback: 풀 없음 → ad-hoc 1회용 파이프라인
-    pipeline = FurniturePipeline()
-    yield pipeline, pipeline.device or "cpu"
-```
-
-**비동기 분석 + 콜백** (`_analyze_and_callback`, `:56-90`):
+**비동기 분석 + 콜백** (`_analyze_and_callback`):
 
 이미지 N개를 각각 별도 디바이스에 분산하기 위해 `asyncio.gather`로 fan-out.
 
@@ -371,7 +341,9 @@ await send_callback(estimate_id, result_data=FurniturePipeline.to_json_response(
 ```
 
 - 디바이스가 N개면 최대 N개 이미지가 진짜 병렬로 추론된다 (Python GIL 이슈를 GPU 분산으로 우회).
-- 풀이 없을 땐 `process_multiple_images`로 폴백 (단일 파이프라인, asyncio 동시 실행).
+- 준비된 파이프라인이 하나도 없으면 모델을 즉석 로드하지 않고
+  `send_callback(estimate_id, error="AI pipeline is not ready")`로 즉시 실패를 알린다.
+- 이미지 하나의 예외는 그 이미지의 `PipelineResult.error`로 격리되고, 나머지 결과는 정상 전송된다.
 
 ### 5.4 콜백 (`api/services/callback.py`)
 
@@ -418,15 +390,7 @@ Client          FastAPI                BackgroundTask                Pool       
   │                │                         │── send_callback(results) ───────────────────────────────────────────────▶│
 ```
 
-### 6.2 단일 이미지 시 (`/analyze-furniture-single`)
-
-```
-Client → FastAPI → _borrow_pipeline → pool.acquire → pipeline.process_single_image → JSON 응답
-                                                  ↓
-                                          (release in finally)
-```
-
-### 6.3 파이프라인 내부 (단일 이미지)
+### 6.2 파이프라인 내부 (단일 이미지)
 
 ```
 URL ─▶ ImageFetcher.fetch_async ─▶ PIL.Image (RGB)
@@ -467,15 +431,11 @@ URL ─▶ ImageFetcher.fetch_async ─▶ PIL.Image (RGB)
 | `OWLV2_CONFIDENCE` | `0.25` | `ai/config.py` | 탐지 임계값 |
 | `OWLV2_CHUNK_SIZE` | `256` | `ai/config.py` | 텍스트 프롬프트 chunk 크기 |
 | `OWLV2_CLASSES_CSV` | (없음 → `ai/pipeline/lvisplus_classes.csv`) | `ai/config.py` | LVIS+ 클래스 CSV 경로 override |
-| `DEPTH_BACKEND` | `depthpro` | `ai/config.py:17` | `depthpro` 또는 `da2` |
-| `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | `ai/config.py:18` | HF repo id |
-| `DEPTH_DA2_MODEL` | `depth-anything/Depth-Anything-V2-Small-hf` | `ai/config.py:19` | HF repo id |
+| `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | `ai/config.py` | HF repo id |
 | `BOXER_REPO_PATH` | `<repo>/boxer` | `ai/config.py:27` | `facebookresearch/boxer` 클론 경로 (기본 위치에 클론 시 생략 가능) |
 | `BOXER_CHECKPOINT` | (없음) | `ai/config.py:31` | BoxerNet 체크포인트(`.ckpt`) 절대 경로 — **필수**. 파일명에 구성 해시가 붙어 버전마다 다름 (예: `boxernet_hw960in4x6d768-3e37cfc4.ckpt`) |
 | `PIPELINE_MODE` | `boxer` | `ai/config.py` | `boxer`(실제 모델) 또는 `fake`(E2E용: 이미지 다운로드·콜백은 실제, 추론만 고정 결과). 그 외 값이면 기동 실패 |
-| `DEVICES` | (없음) | `ai/config.py:34` | 예: `cuda:0,cuda:1` (최우선) |
-| `GPU_IDS` | (없음) | `ai/config.py:35` | 예: `0,1,2,3` → `cuda:N` 확장 |
-| `ENABLE_MULTI_GPU` | `true` | `ai/config.py:36` | false면 단일 GPU만 |
+| `DEVICES` | (없음 → 자동 검출) | `ai/config.py` | 예: `cuda:0,cuda:1` |
 | `OMP/OPENBLAS/MKL_NUM_THREADS` | `4` | `api/config.py:6-8` | torch import 전 강제 |
 | `PYTORCH_ENABLE_MPS_FALLBACK` | `1` | `api/config.py:9` | macOS MPS 미지원 op CPU 폴백 |
 | `CALLBACK_URL_TEMPLATE` | `https://api.isajjim.kro.kr/.../{estimateId}/callback` | `api/config.py:28` | 백엔드 콜백 URL |
@@ -484,14 +444,13 @@ URL ─▶ ImageFetcher.fetch_async ─▶ PIL.Image (RGB)
 | `AUTH_TOKEN` | `""` | `api/config.py:37` | 백엔드 `X-Internal-Token` 헤더 |
 | `LOG_LEVEL` | `INFO` | `api/app.py:22` | 로깅 레벨 |
 
-### 7.2 디바이스 검출 로직 (`ai/config.py:38-50`)
+### 7.2 디바이스 검출 로직 (`Config.get_available_devices`)
 
 우선순위 (높음 → 낮음):
 1. `DEVICES` env (`"cuda:0,cuda:1"`)
-2. `GPU_IDS` env (`"0,1"` → `cuda:0,cuda:1`)
-3. `torch.cuda.is_available()` + `ENABLE_MULTI_GPU` → 모든 CUDA 장치
-4. `torch.backends.mps.is_available()` → `["mps"]`
-5. fallback → `["cpu"]`
+2. `torch.cuda.is_available()` → 모든 CUDA 장치
+3. `torch.backends.mps.is_available()` → `["mps"]`
+4. fallback → `["cpu"]`
 
 ---
 
@@ -513,7 +472,8 @@ markers =
 |-------------|------|------------------|
 | `test_gpu_pool.py` | round-robin, idempotent release, **즉시 wake-up (no polling)**, status reporting | ❌ |
 | `test_image_fetcher.py` | 로컬 파일 로드, 404 graceful failure | ❌ |
-| `test_api.py` | `/health`, `/gpu-status`, base64 validation 400, Pydantic 422 | ❌ |
+| `test_api.py` | `/health`, `/gpu-status`, Pydantic 422 | ❌ |
+| `test_analyze_route.py` | 풀 미준비 시 에러 콜백, 이미지별 결과 단일 콜백 | ❌ |
 | `e2e_pipeline.py` (스크립트) | OWLv2 + Depth Pro + BoxerNet 풀 스택 스모크 | ✅ |
 
 **모델 가중치가 필요한 경로** (실제 OWLv2 / DepthPro / BoxerNet 추론)는 단위 테스트
@@ -557,21 +517,6 @@ markers =
 - 중심 좌표: 이미지 픽셀 (소수점 1자리).
 - `ply_url` 필드 **없음** — Isajjim-AI TDD와의 핵심 차이.
 
-### 9.2 `/detect-furniture` 응답 (`api/routes/furniture.py`)
-
-탐지만 수행하는 경량 응답 — 3D 필드 없이 raw bbox + confidence를 그대로 노출.
-
-```json
-{
-  "success": true,
-  "total_objects": 3,
-  "processing_time_seconds": 0.123,
-  "objects": [
-    {"label": "bed", "bbox": [...], "center_point": [...], "confidence": 0.87}
-  ]
-}
-```
-
 ---
 
 ## 10. 운영 고려사항
@@ -613,8 +558,6 @@ markers =
 
 - **콜백 실패 영속화**: 현재는 로그만 남는다. 재시도 가능한 큐(Redis/DB)에 적재 시
   복구 가능성 ↑.
-- **DA V2의 metric scale 가정** (`3_depth_estimation.py:104-105`)은 max를 10m로
-  고정 스케일하는 단순 휴리스틱 — DepthPro 폴백 시 부피가 크게 어긋날 수 있다.
 - **단일 시점 monocular의 OBB depth 한계**: BoxerNet은 멀티뷰/LiDAR 학습 분포라 단일
   사진 입력에서 SOFA depth가 underestimate되는 경향. 후처리에서 카테고리별 표준
   비율로 보정하거나, 멀티뷰 입력 경로(`view_fusion`) 추가 검토.
@@ -734,8 +677,8 @@ w_mm, d_mm, h_mm, corrections = sanitize_dims(label, w_mm, d_mm, h_mm)  # proces
 |------|-----------|------|
 | `api/app.py` | `app`, `lifespan` | FastAPI 인스턴스, 풀 부트스트랩 |
 | `api/config.py` | `device`, `CALLBACK_*`, `X_INTERNAL_TOKEN` | 환경/콜백 설정 |
-| `api/models.py` | `AnalyzeFurnitureRequest`, `…Single`, `…Base64` | Pydantic 요청 |
-| `api/routes/furniture.py` | `analyze_furniture`, `_analyze_and_callback`, `_borrow_pipeline` | 비즈니스 라우트 |
+| `api/models.py` | `AnalyzeFurnitureRequest` | Pydantic 요청 |
+| `api/routes/furniture.py` | `analyze_furniture`, `_analyze_and_callback` | 비즈니스 라우트 |
 | `api/routes/health.py` | `health_check`, `gpu_status` | 운영용 |
 | `api/services/callback.py` | `send_callback` | 백엔드 콜백 |
 | `ai/config.py` | `Config`, `get_available_devices` | 추론 환경 설정 |
@@ -743,7 +686,7 @@ w_mm, d_mm, h_mm, corrections = sanitize_dims(label, w_mm, d_mm, h_mm)  # proces
 | `ai/pipeline/furniture_pipeline.py` | `FurniturePipeline`, `DetectedObject`, `PipelineResult` | 오케스트레이션 |
 | `ai/pipeline/1_images_fetch.py` | `ImageFetcher` | URL→PIL |
 | `ai/pipeline/2_owlv2_2d_detection.py` | `Owlv2Detector`, `_load_lvis_classes` | OWLv2 텍스트-프롬프트 2D 탐지 |
-| `ai/pipeline/3_depth_estimation.py` | `DepthEstimator`, `_DepthProBackend`, `_DepthAnythingBackend` | metric depth |
+| `ai/pipeline/3_depth_estimation.py` | `DepthEstimator`, `DepthResult` | Depth Pro metric depth + focal |
 | `ai/pipeline/4_boxer.py` | `BoxerLifter`, `BoxerObb` (`input_index` 포함) | 3D OBB lifting |
 | `ai/pipeline/lvisplus_classes.csv` | (데이터) | OWLv2 프롬프트 어휘 (95개) |
 | `tests/conftest.py` | (sys.path 설정) | repo root import 가능하게 |
@@ -753,6 +696,5 @@ w_mm, d_mm, h_mm, corrections = sanitize_dims(label, w_mm, d_mm, h_mm)  # proces
 ## 부록 B. 외부 의존 모델
 
 - **OWLv2** — `google/owlv2-base-patch16-ensemble` (transformers `Owlv2ForObjectDetection`).
-- **Apple Depth Pro** — `apple/DepthPro-hf` (transformers AutoModel).
-- **Depth Anything V2 Small** — `depth-anything/Depth-Anything-V2-Small-hf` (fallback).
+- **Apple Depth Pro** — `apple/DepthPro-hf` (transformers `DepthProForDepthEstimation`).
 - **Meta BoxerNet** — `facebookresearch/boxer` 별도 클론 + `boxernet_*.ckpt`.

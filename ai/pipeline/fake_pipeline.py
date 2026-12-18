@@ -6,7 +6,7 @@ production. Only model inference is replaced by fixed objects, which lets the
 whole system run on a CPU-only CI machine in seconds.
 """
 
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 from PIL import Image
 
@@ -22,11 +22,10 @@ FAKE_OBJECTS: Tuple[Tuple[str, float, float, float, Tuple[float, float, float, f
 class FakePipeline:
     """Same interface as FurniturePipeline; returns FAKE_OBJECTS for every image."""
 
-    def __init__(self, device: Optional[str] = None, enable_3d: bool = True) -> None:
+    def __init__(self, device: Optional[str] = None) -> None:
         from ai.pipeline import ImageFetcher
 
         self.device = device or "cpu"
-        self.enable_3d = enable_3d
         self.fetcher = ImageFetcher()
 
     async def process_single_image(
@@ -44,14 +43,11 @@ class FakePipeline:
         image: Image.Image,
         image_id: Optional[int] = None,
         image_url: Optional[str] = None,
-        enable_3d: Optional[bool] = None,
     ) -> PipelineResult:
-        use_3d = self.enable_3d if enable_3d is None else enable_3d
         width, height = image.size
         objects = []
         for label, w_mm, d_mm, h_mm, (x0, y0, x1, y1) in FAKE_OBJECTS:
             box = [x0 * width, y0 * height, x1 * width, y1 * height]
-            dims = (w_mm, d_mm, h_mm) if use_3d else (0.0, 0.0, 0.0)
             objects.append(
                 DetectedObject(
                     image_id=image_id,
@@ -59,15 +55,11 @@ class FakePipeline:
                     confidence=1.0,
                     bbox_xyxy=box,
                     center_xy=((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0),
-                    width_mm=dims[0],
-                    depth_mm=dims[1],
-                    height_mm=dims[2],
-                    volume_m3=round(dims[0] * dims[1] * dims[2] / 1e9, 6),
+                    width_mm=w_mm,
+                    depth_mm=d_mm,
+                    height_mm=h_mm,
+                    volume_m3=round(w_mm * d_mm * h_mm / 1e9, 6),
                 )
             )
         return PipelineResult(image_id=image_id, image_url=image_url, objects=objects)
 
-    async def process_multiple_images(
-        self, image_items: List[Tuple[int, str]]
-    ) -> List[PipelineResult]:
-        return [await self.process_single_image(url, image_id=iid) for iid, url in image_items]
