@@ -21,7 +21,7 @@ from fastapi import APIRouter, BackgroundTasks
 from fastapi.responses import JSONResponse
 from PIL import Image
 
-from ai.pipeline import FurniturePipeline, PipelineResult
+from ai.pipeline import FurniturePipeline, PipelineResult, create_pipeline
 from api.models import (
     AnalyzeFurnitureBase64Request,
     AnalyzeFurnitureRequest,
@@ -60,7 +60,7 @@ async def _borrow_pipeline(task_id: str):
         return
 
     # Fallback: no pool / no pre-initialized pipelines — build ad-hoc.
-    pipeline = FurniturePipeline()
+    pipeline = create_pipeline()
     yield pipeline, pipeline.device or "cpu"
 
 
@@ -84,7 +84,7 @@ async def _analyze_and_callback(estimate_id: int, image_items: List[Tuple[int, s
 
             results = await asyncio.gather(*(_one(iid, url) for iid, url in image_items))
         else:
-            pipeline = FurniturePipeline()
+            pipeline = create_pipeline()
             results = await pipeline.process_multiple_images(image_items)
 
         await send_callback(

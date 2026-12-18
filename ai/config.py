@@ -41,6 +41,17 @@ class Config:
     # override with "bf16" | "fp16" | "fp32". See ai/gpu/precision.py.
     BOXER_AUTOCAST: str = os.environ.get("BOXER_AUTOCAST", "auto").lower()
 
+    # ---------------- Pipeline mode ----------------
+    # "boxer" runs the real models. "fake" keeps image download but returns
+    # fixed objects; it exists only for cross-service E2E tests on CPU machines.
+    PIPELINE_MODE: str = os.environ.get("PIPELINE_MODE", "boxer").lower()
+
+    @staticmethod
+    def pipeline_mode() -> str:
+        if Config.PIPELINE_MODE not in ("boxer", "fake"):
+            raise ValueError(f"PIPELINE_MODE must be 'boxer' or 'fake', got {Config.PIPELINE_MODE!r}")
+        return Config.PIPELINE_MODE
+
     # ---------------- Device pool ----------------
     # Explicit override: DEVICES="cuda:0,cuda:1" / "mps" / "cpu" (highest precedence)
     # Legacy: GPU_IDS="0,1,2,3" → expanded to "cuda:N,..."

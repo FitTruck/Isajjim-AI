@@ -24,6 +24,18 @@ BoxerObb = _stage4.BoxerObb
 
 from .furniture_pipeline import DetectedObject, FurniturePipeline, PipelineResult
 
+
+def create_pipeline(device=None):
+    """Build the pipeline selected by PIPELINE_MODE ("boxer" or "fake")."""
+    from ai.config import Config
+
+    if Config.pipeline_mode() == "fake":
+        from .fake_pipeline import FakePipeline
+
+        return FakePipeline(device=device)
+    return FurniturePipeline(device=device)
+
+
 __all__ = [
     "ImageFetcher",
     "Owlv2Detector",
@@ -33,4 +45,5 @@ __all__ = [
     "FurniturePipeline",
     "DetectedObject",
     "PipelineResult",
+    "create_pipeline",
 ]
