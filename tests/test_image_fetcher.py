@@ -5,7 +5,6 @@ import io
 import pytest
 from PIL import Image
 
-# Numbered file: import via importlib in pipeline __init__
 from ai.pipeline import ImageFetcher
 
 

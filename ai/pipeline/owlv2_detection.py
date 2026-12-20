@@ -12,8 +12,6 @@ from typing import Dict, List, Optional
 import numpy as np
 import torch
 from PIL import Image
-from torchvision.ops import nms
-from transformers import Owlv2ForObjectDetection, Owlv2Processor
 
 from ai.config import Config
 
@@ -48,6 +46,8 @@ def merge_chunks_nms(
     Different prompt chunks may detect the same object, hence class-agnostic
     suppression across the whole set.
     """
+    from torchvision.ops import nms
+
     boxes = np.concatenate(all_boxes, axis=0).astype(np.float32)
     scores = np.concatenate(all_scores, axis=0).astype(np.float32)
     label_ids = np.concatenate(all_label_ids, axis=0).astype(int)
@@ -92,6 +92,8 @@ class Owlv2Detector:
         self._load_model()
 
     def _load_model(self) -> None:
+        from transformers import Owlv2ForObjectDetection, Owlv2Processor
+
         logger.info(
             f"Loading OWLv2 on {self.device}: {self.model_name} ({len(self.classes)} classes)"
         )

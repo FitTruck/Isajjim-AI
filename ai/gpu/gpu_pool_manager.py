@@ -1,16 +1,4 @@
-"""Multi-device pool with semaphore-based event scheduling.
-
-서버 시작 시 디바이스당 1개의 FurniturePipeline (OWLv2 + Depth + Boxer)을 미리 로드하고,
-요청마다 사용 가능한 디바이스 슬롯을 round-robin으로 분배한다.
-
-스케줄링은 `asyncio.Semaphore` 기반:
-- 슬롯 수만큼의 토큰을 보유한 세마포어 1개
-- acquire() = 토큰 1개 획득 → 라운드로빈으로 빈 슬롯 찾기 → 마킹 후 반환
-- release() = 슬롯 해제 → 토큰 반환 → 대기 중이던 코루틴 즉시 깨어남
-
-폴링 sleep 없이 대기 코루틴이 즉시 dispatch되므로 큐잉 latency가 사실상 0.
-디바이스 문자열은 "cuda:N" / "mps" / "cpu" 형태 — 단일 풀이 멀티 백엔드 지원.
-"""
+"""One pipeline per initialized device. Only idle, ready devices enter the FIFO."""
 
 import asyncio
 import logging
@@ -23,86 +11,77 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class _Slot:
-    device: str  # "cuda:0" / "mps" / "cpu"
-    available: bool = True
-    task_id: Optional[str] = None
     pipeline: object = None
+    task_id: Optional[str] = None
 
 
 class GPUPoolManager:
-    """Multi-device resource pool with semaphore scheduling."""
-
     def __init__(self, devices: List[str]):
-        self.devices = list(devices) if devices else ["cpu"]
-        self._slots: Dict[str, _Slot] = {d: _Slot(device=d) for d in self.devices}
-        self._lock = asyncio.Lock()
-        self._sem = asyncio.Semaphore(len(self.devices))
-        self._idx = 0  # round-robin cursor
+        self.devices = list(dict.fromkeys(devices or ["cpu"]))
+        self._slots = {device: _Slot() for device in self.devices}
+        self._idle: asyncio.Queue[str] = asyncio.Queue()
+        self._image_slots = asyncio.Semaphore(0)
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
+    @property
+    def ready_devices(self) -> List[str]:
+        """Initialized devices, including those currently busy."""
+        return [d for d in self.devices if self.has_pipeline(d)]
+
+    def has_pipeline(self, device: str) -> bool:
+        return device in self._slots and self._slots[device].pipeline is not None
+
+    @property
+    def image_slots(self) -> asyncio.Semaphore:
+        """Limit downloads and decoded images across all estimates."""
+        if not self.ready_devices:
+            raise RuntimeError("AI pipeline is not ready")
+        return self._image_slots
+
     async def initialize_pipelines(
         self,
         factory: Callable[[str], object],
         skip_on_error: bool = True,
     ) -> int:
-        """Run `factory(device)` on each device at startup."""
-        ok = 0
-        for device in self.devices:
+        """Load each device once. Keep failures visible but out of dispatch."""
+        for device, slot in self._slots.items():
+            if slot.pipeline is not None:
+                continue
             try:
-                logger.info(f"[{device}] initializing pipeline...")
-                self._slots[device].pipeline = factory(device)
-                ok += 1
-            except Exception as e:
+                logger.info("[%s] initializing pipeline...", device)
+                pipeline = factory(device)
+                if pipeline is None:
+                    raise RuntimeError("factory returned no pipeline")
+            except Exception:
                 if not skip_on_error:
                     raise
-                logger.error(f"[{device}] pipeline init failed: {e}")
-        logger.info(f"GPU pool ready: {ok}/{len(self.devices)} pipelines initialized")
-        return ok
+                logger.exception("[%s] pipeline init failed", device)
+                continue
+            slot.pipeline = pipeline
+            self._idle.put_nowait(device)
+            # Bound memory across all estimates: one active image and one
+            # prefetched image per initialized device.
+            self._image_slots.release()
+            self._image_slots.release()
+        return len(self.ready_devices)
 
-    def has_pipeline(self, device: str) -> bool:
-        return device in self._slots and self._slots[device].pipeline is not None
-
-    # ------------------------------------------------------------------
-    # Acquire / release  (semaphore-based, no polling)
-    # ------------------------------------------------------------------
     async def acquire(self, task_id: str, wait_timeout: float = 300.0) -> str:
-        """Wait for a free device slot. Returns device string."""
+        if not self.ready_devices:
+            raise RuntimeError("AI pipeline is not ready")
         try:
-            await asyncio.wait_for(self._sem.acquire(), timeout=wait_timeout)
+            async with asyncio.timeout(wait_timeout):
+                device = await self._idle.get()
         except asyncio.TimeoutError:
             raise RuntimeError(f"GPU pool acquire timeout (task={task_id})") from None
-
-        try:
-            async with self._lock:
-                for _ in range(len(self.devices)):
-                    device = self.devices[self._idx % len(self.devices)]
-                    self._idx += 1
-                    slot = self._slots[device]
-                    if slot.available:
-                        slot.available = False
-                        slot.task_id = task_id
-                        return device
-        except Exception:
-            self._sem.release()
-            raise
-
-        # Semaphore promised a free slot but none found — should be impossible.
-        self._sem.release()
-        raise RuntimeError("GPU pool inconsistency: no free slot despite semaphore token")
+        self._slots[device].task_id = task_id
+        return device
 
     async def release(self, device: str) -> None:
-        """Release a slot. Idempotent — safe to call twice."""
-        notify = False
-        async with self._lock:
-            slot = self._slots.get(device)
-            if slot is not None and not slot.available:
-                slot.available = True
-                slot.task_id = None
-                notify = True
-        if notify:
-            self._sem.release()  # wakes one waiter immediately
+        slot = self._slots.get(device)
+        if slot is None or slot.task_id is None:
+            return
+        slot.task_id = None
+        self._idle.task_done()
+        self._idle.put_nowait(device)
 
     @asynccontextmanager
     async def pipeline_context(self, task_id: str):
@@ -112,9 +91,6 @@ class GPUPoolManager:
         finally:
             await self.release(device)
 
-    # ------------------------------------------------------------------
-    # Status
-    # ------------------------------------------------------------------
     def get_status(self) -> Dict:
         try:
             import torch
@@ -133,7 +109,7 @@ class GPUPoolManager:
                 except Exception:
                     pass
             devices[device] = {
-                "available": slot.available,
+                "available": slot.pipeline is not None and slot.task_id is None,
                 "task_id": slot.task_id,
                 "memory_used_mb": mem_mb,
                 "has_pipeline": slot.pipeline is not None,
@@ -141,10 +117,8 @@ class GPUPoolManager:
 
         return {
             "total_devices": len(self.devices),
-            "available_devices": sum(1 for s in self._slots.values() if s.available),
-            "pipelines_initialized": sum(
-                1 for s in self._slots.values() if s.pipeline is not None
-            ),
+            "available_devices": self._idle.qsize(),
+            "pipelines_initialized": len(self.ready_devices),
             "devices": devices,
         }
 

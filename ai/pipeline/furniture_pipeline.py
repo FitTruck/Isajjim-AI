@@ -6,17 +6,20 @@ Flow (per image):
 Boxer outputs absolute metric dimensions, so no relative→absolute conversion is done.
 """
 
-import asyncio
 import logging
 import sys
 import time
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image
 
 from ai.config import Config
-from ai.pipeline.dimension_bounds import sanitize_dims
+
+from .base import DetectedObject, ImagePipeline, PipelineResult
+from .boxer_lifter import BoxerLifter
+from .depth_estimation import DepthEstimator
+from .dimension_bounds import sanitize_dims
+from .owlv2_detection import Owlv2Detector
 
 logger = logging.getLogger(__name__)
 
@@ -61,67 +64,14 @@ def _flush_logs() -> None:
     sys.stderr.flush()
 
 
-@dataclass
-class DetectedObject:
-    image_id: Optional[int]
-    label: str  # OWLv2 LVIS class name (lowercase, spaces)
-    confidence: float
-    bbox_xyxy: List[float]  # raw pixel coords
-    center_xy: Tuple[float, float]  # image-pixel center
-    width_mm: float = 0.0
-    depth_mm: float = 0.0
-    height_mm: float = 0.0
-    volume_m3: float = 0.0
-
-
-@dataclass
-class PipelineResult:
-    image_id: Optional[int]
-    image_url: Optional[str]
-    objects: List[DetectedObject] = field(default_factory=list)
-    error: Optional[str] = None
-
-
-class FurniturePipeline:
+class FurniturePipeline(ImagePipeline):
     """End-to-end furniture detection + 3D lifting via Boxer."""
 
     def __init__(self, device: Optional[str] = None) -> None:
-        self.device = device  # "cuda:0" / "mps" / "cpu" / None (auto)
-
-        # Deferred: ai.pipeline imports this module.
-        from ai.pipeline import (
-            BoxerLifter,
-            DepthEstimator,
-            ImageFetcher,
-            Owlv2Detector,
-        )
-
-        self.fetcher = ImageFetcher()
+        super().__init__(device)
         self.detector = Owlv2Detector(device=device)
         self.depth_model = DepthEstimator(device=device)
         self.boxer = BoxerLifter(device=device)
-
-    # ------------------------------------------------------------------
-    # Single image
-    # ------------------------------------------------------------------
-    async def process_single_image(
-        self,
-        image_url: str,
-        image_id: Optional[int] = None,
-    ) -> PipelineResult:
-        image = await self.fetcher.fetch_async(image_url)
-        if image is None:
-            return PipelineResult(
-                image_id=image_id,
-                image_url=image_url,
-                error="Failed to fetch image",
-            )
-        # Offload sync GPU work to a worker thread so concurrent asyncio.gather()
-        # callers on different devices actually overlap on the GPU; otherwise the
-        # event loop serializes them.
-        return await asyncio.to_thread(
-            self.process_pil, image, image_id=image_id, image_url=image_url
-        )
 
     def process_pil(
         self,
@@ -201,28 +151,3 @@ class FurniturePipeline:
         logger.info("[pipeline] %s complete: %d objects", tag, len(objects))
         _flush_logs()
         return PipelineResult(image_id=image_id, image_url=image_url, objects=objects)
-
-    # ------------------------------------------------------------------
-    # JSON response format (Isajjim-AI TDD, sans ply_url / type fields)
-    # ------------------------------------------------------------------
-    @staticmethod
-    def to_json_response(results: List[PipelineResult]) -> Dict[str, Any]:
-        payload = []
-        for r in results:
-            payload.append(
-                {
-                    "image_id": r.image_id,
-                    "objects": [
-                        {
-                            "label": o.label,
-                            "width": o.width_mm,
-                            "depth": o.depth_mm,
-                            "height": o.height_mm,
-                            "center_x": round(o.center_xy[0], 1),
-                            "center_y": round(o.center_xy[1], 1),
-                        }
-                        for o in r.objects
-                    ],
-                }
-            )
-        return {"results": payload}

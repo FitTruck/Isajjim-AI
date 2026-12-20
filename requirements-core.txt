@@ -1,0 +1,26 @@
+# Shared runtime dependencies. Install one OpenCV variant in each environment.
+# ---- Web framework ----
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.5.0
+
+# ---- HTTP client (image fetch + backend callback) ----
+aiohttp>=3.8.0
+
+# ---- Image / numeric ----
+pillow>=10.0.0
+numpy>=1.24.0
+
+# ---- ML core ----
+torch>=2.1.0
+torchvision>=0.16.0           # used: torchvision.ops.nms
+# Keep this aligned with Docker's torch 2.6.0: transformers 5.10.2 imports
+# torch.float8_e8m0fnu, which is unavailable in that PyTorch release.
+transformers==4.52.4
+huggingface-hub>=0.24.0
+
+# ---- Boxer 3D OBB lifter (cloned separately, see README) ----
+# tqdm + dill come in transitively via boxer's own deps, but we surface
+# them so the AI server alone can be installed without re-deriving them.
+tqdm>=4.66.0
+dill>=0.3.7

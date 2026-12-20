@@ -12,14 +12,10 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    curl \
-    git \
-    libgl1 \
-    libglib2.0-0 \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+COPY requirements-core.txt .
 
 ARG TORCH_VERSION=2.6.0
 ARG TORCHVISION_VERSION=0.21.0
@@ -30,12 +26,13 @@ RUN python -m pip install --upgrade pip setuptools wheel \
     --index-url "${PYTORCH_CUDA_INDEX_URL}" \
     "torch==${TORCH_VERSION}" \
     "torchvision==${TORCHVISION_VERSION}" \
-    && python -m pip install -r requirements.txt \
-    && python -c "from transformers import DepthProForDepthEstimation, DepthProImageProcessorFast, Owlv2ForObjectDetection, Owlv2Processor"
+    && python -m pip install -r requirements-core.txt "opencv-python-headless>=4.8.0" \
+    && python -c "import cv2; from transformers import DepthProForDepthEstimation, DepthProImageProcessorFast, Owlv2ForObjectDetection, Owlv2Processor"
 
-COPY . .
-COPY docker/entrypoint.sh /usr/local/bin/boxer-entrypoint
-RUN chmod +x /usr/local/bin/boxer-entrypoint
+COPY ai/ ./ai/
+COPY api/ ./api/
+COPY LICENSE .
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/boxer-entrypoint
 
 EXPOSE 8000
 
