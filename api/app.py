@@ -17,7 +17,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from api.config import device
+from api.config import CALLBACK_TIMEOUT_SECONDS, CALLBACK_URL_TEMPLATE, X_INTERNAL_TOKEN
 from api.routes import furniture_router, health_router
 
 logging.basicConfig(
@@ -30,12 +30,6 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from api.config import (
-        CALLBACK_TIMEOUT_SECONDS,
-        CALLBACK_URL_TEMPLATE,
-        X_INTERNAL_TOKEN,
-    )
-
     token_status = (
         f"set ({len(X_INTERNAL_TOKEN)} chars)"
         if X_INTERNAL_TOKEN
@@ -43,7 +37,6 @@ async def lifespan(app: FastAPI):
     )
     logger.info("=" * 64)
     logger.info("Boxer AI server starting up")
-    logger.info("  device                : %s", device)
     logger.info("  log level             : %s", os.environ.get("LOG_LEVEL", "INFO"))
     logger.info("  callback URL template : %s", CALLBACK_URL_TEMPLATE)
     logger.info("  callback timeout (s)  : %s", CALLBACK_TIMEOUT_SECONDS)
@@ -78,7 +71,7 @@ async def lifespan(app: FastAPI):
             create_pipeline,
             skip_on_error=True,
         )
-        ready = [d for d in devices if pool.has_pipeline(d)]
+        ready = pool.ready_devices
         failed = [d for d in devices if not pool.has_pipeline(d)]
         logger.info("GPU pool ready — pipelines on: %s", ready or "NONE")
         if failed:
@@ -86,7 +79,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.exception("Pipeline pre-initialization failed: %s", e)
 
-    logger.info("Startup complete — ready to accept requests")
+    logger.info("Startup complete")
     yield
 
     try:

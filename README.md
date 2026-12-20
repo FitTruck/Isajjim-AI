@@ -27,23 +27,27 @@
 boxer-Isajjim/
 ├── ai/
 │   ├── config.py
-│   ├── gpu/                        # Multi-GPU round-robin pool
+│   ├── gpu/                        # 초기화된 장치만 배정하는 대기열
 │   │   └── gpu_pool_manager.py
 │   └── pipeline/
-│       ├── 1_images_fetch.py       # Firebase URL → PIL
-│       ├── 2_owlv2_2d_detection.py # OWLv2 텍스트-프롬프트 탐지
-│       ├── 3_depth_estimation.py   # Depth Pro (metric depth + focal)
-│       ├── 4_boxer.py              # BoxerNet 3D OBB lifting
+│       ├── base.py                 # 공통 실행 방식, 결과 자료형, JSON 변환
+│       ├── image_fetch.py          # 이미지 URL → PIL
+│       ├── owlv2_detection.py      # OWLv2 텍스트-프롬프트 탐지
+│       ├── depth_estimation.py     # Depth Pro (metric depth + focal)
+│       ├── boxer_lifter.py         # BoxerNet 3D OBB lifting
 │       ├── furniture_pipeline.py   # 오케스트레이터
-│       └── lvisplus_classes.csv    # OWLv2 프롬프트 어휘 (95개 가구/물품)
+│       └── lvisplus_classes.csv    # OWLv2 프롬프트 어휘 (93개 가구/물품)
 ├── api/
 │   ├── app.py                      # FastAPI app + startup
-│   ├── config.py                   # callback URL, device
+│   ├── config.py                   # 콜백 설정, torch 실행 환경
 │   ├── models.py                   # Pydantic 요청/응답
 │   ├── routes/{health,furniture}.py
-│   └── services/callback.py        # 백엔드 callback POST
+│   └── services/
+│       ├── analysis.py             # 다운로드, 장치 배정, 결과 수집
+│       └── callback.py             # 백엔드 callback POST
 ├── tests/                          # pytest 단위 + e2e_pipeline.py 스모크
-├── requirements.txt
+├── requirements-core.txt           # 공통 실행 의존성
+├── requirements.txt                # 로컬 개발 및 테스트
 └── pytest.ini
 ```
 
@@ -51,7 +55,7 @@ boxer-Isajjim/
 
 ## 설치
 
-> 아래 명령은 **모두 repo 루트(`boxer-Isajjim/`)에서** 실행한다.
+> 아래 명령은 Python 3.11 환경에서 저장소 루트(`boxer-Isajjim/`)를 기준으로 실행한다.
 
 ```bash
 # 1) Python 의존성
@@ -76,9 +80,10 @@ export BOXER_CHECKPOINT="$PWD/boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt"
 # export BOXER_REPO_PATH=/abs/path/to/boxer
 ```
 
-> `BOXER_CHECKPOINT`을 설정하지 않으면 서버는 뜨지만 3D lifting이 비활성화되어
-> `width/depth/height`가 모두 `0`으로 응답된다
-> (startup 로그에 `BoxerNet checkpoint not found` 경고 출력).
+> 서버는 세 모델이 모두 준비된 장치에만 작업을 배정한다.
+> Docker에서는 기본적으로 시작 시 체크포인트를 검사한다.
+> 모델 없이 통합 테스트를 실행할 때는 `PIPELINE_MODE=fake DEVICES=cpu`를 설정하고
+> Docker에서는 `REQUIRE_BOXER_CHECKPOINT=false`도 지정한다.
 
 추가 환경변수:
 
@@ -89,7 +94,7 @@ export BOXER_CHECKPOINT="$PWD/boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt"
 | `OWLV2_CHUNK_SIZE` | `256` | 텍스트 프롬프트 chunk 크기 |
 | `OWLV2_CLASSES_CSV` | (없음 → `ai/pipeline/lvisplus_classes.csv`) | 어휘 CSV 경로 override |
 | `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | Depth Pro HF 가중치 |
-| `BOXER_CHECKPOINT` | **(필수, 기본값 없음)** | BoxerNet 체크포인트 절대 경로 (예: `.../boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt`). 미설정 시 3D 치수가 모두 `0` |
+| `BOXER_CHECKPOINT` | **(필수, 기본값 없음)** | BoxerNet 체크포인트 절대 경로. Docker 시작 스크립트는 `ckpts/`에서 자동 탐색 |
 | `BOXER_REPO_PATH` | `./boxer` (repo 루트 기준) | 클론한 facebookresearch/boxer 경로. 기본 위치에 클론했다면 생략 가능 |
 | `DEVICES` | (auto: 모든 CUDA GPU → MPS → CPU) | 예: `cuda:0,cuda:1` |
 | `CALLBACK_URL_TEMPLATE` | `https://api.isajjim.kro.kr/api/v1/estimates/{estimateId}/callback` | 비동기 결과 callback URL |
@@ -108,8 +113,11 @@ uvicorn api:app --host 0.0.0.0 --port 8000 --reload --log-level debug
 uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level info
 ```
 
-> Multi-GPU 환경에서는 워커 1개 + GPU 풀이 모든 GPU를 점유한다.
-> 워커를 늘리면 같은 GPU를 경쟁하므로 권장하지 않는다.
+멀티 GPU 환경에서는 워커 1개를 권장한다. 정상 장치가 N개면 최대 N장이 동시에 추론되고,
+다운로드부터 추론 완료까지 처리 중인 사진은 전체 요청을 합쳐 최대 2N장이다.
+
+Docker는 `requirements-core.txt`와 서버용 OpenCV를 설치한다. 개발용 패키지,
+연구용 이미지, 평가 스크립트와 캐시는 빌드에서 제외한다.
 
 ---
 
@@ -154,12 +162,16 @@ uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level info
 }
 ```
 
-> 모든 치수는 **mm**, 부피는 **m³**. boxer가 metric 단위로 직접 출력하므로
-> 백엔드의 fallback 변환이 거의 트리거되지 않는다.
+치수는 **mm**, 중심 좌표는 **픽셀**이다. 사진 순서와 ID를 유지해 견적당 한 번 콜백한다.
 
-GPU 풀에 준비된 파이프라인이 없으면 `{"error": "AI pipeline is not ready"}`를 callback으로 보낸다.
+- 장치가 준비되지 않으면 `{"error": "AI pipeline is not ready"}`를 보낸다.
+- 모든 사진에서 다운로드 또는 분석에 실패하면 `{"error": "All images failed to process"}`를 보낸다.
+- 일부만 실패하면 해당 사진은 `objects: []`로 보낸다. 분석은 성공했지만 검출한 가구가 없는 사진도 빈 목록으로 표시한다.
 
 ### `GET /health`, `GET /gpu-status`
+
+`/health`는 서버의 생존 여부와 첫 번째 정상 장치 종류(`cuda`, `mps`, `cpu`, 없으면 `unavailable`)를 반환한다.
+분석 가능 여부는 `/gpu-status`의 `pipelines_initialized > 0`으로 확인한다. `available_devices`는 지금 바로 배정할 수 있는 장치 수다.
 
 ---
 
@@ -179,7 +191,7 @@ python tests/e2e_pipeline.py ai/imgs/img.png   # OWLv2 + Depth Pro + BoxerNet �
 ## 데이터 흐름 요약
 
 ```
-URL → PIL Image
+URL → PIL Image → 장치 배정
    │
    ▼
 OWLv2 (LVIS+ CSV 프롬프트, chunked + NMS)  ───→  bbox (xyxy), label, score
@@ -188,7 +200,7 @@ OWLv2 (LVIS+ CSV 프롬프트, chunked + NMS)  ───→  bbox (xyxy), label,
 Depth Pro  ───→  (H, W) metric depth  + focal_length_px
    │
    ▼
-BoxerNet ( img + predicted intrinsics + identity pose + sparse 3D pts + bb2d )
+BoxerNet ( img + predicted intrinsics + gravity-aligned pose + sparse 3D pts + bb2d )
    │
    ▼
 ObbTW  ───→  bb3_diagonal (m), bb3_volumes (m³), bb3_center_world

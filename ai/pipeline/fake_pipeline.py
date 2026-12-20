@@ -10,7 +10,7 @@ from typing import Optional, Tuple
 
 from PIL import Image
 
-from ai.pipeline.furniture_pipeline import DetectedObject, PipelineResult
+from .base import DetectedObject, ImagePipeline, PipelineResult
 
 # label (OWLv2 vocabulary), width/depth/height in mm, box as a fraction of the image.
 FAKE_OBJECTS: Tuple[Tuple[str, float, float, float, Tuple[float, float, float, float]], ...] = (
@@ -19,24 +19,11 @@ FAKE_OBJECTS: Tuple[Tuple[str, float, float, float, Tuple[float, float, float, f
 )
 
 
-class FakePipeline:
+class FakePipeline(ImagePipeline):
     """Same interface as FurniturePipeline; returns FAKE_OBJECTS for every image."""
 
     def __init__(self, device: Optional[str] = None) -> None:
-        from ai.pipeline import ImageFetcher
-
-        self.device = device or "cpu"
-        self.fetcher = ImageFetcher()
-
-    async def process_single_image(
-        self, image_url: str, image_id: Optional[int] = None
-    ) -> PipelineResult:
-        image = await self.fetcher.fetch_async(image_url)
-        if image is None:
-            return PipelineResult(
-                image_id=image_id, image_url=image_url, error="Failed to fetch image"
-            )
-        return self.process_pil(image, image_id=image_id, image_url=image_url)
+        super().__init__(device or "cpu")
 
     def process_pil(
         self,
@@ -62,4 +49,3 @@ class FakePipeline:
                 )
             )
         return PipelineResult(image_id=image_id, image_url=image_url, objects=objects)
-

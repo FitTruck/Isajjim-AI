@@ -1,35 +1,17 @@
-.git
-.gitignore
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.coverage
-htmlcov/
-.venv/
-venv/
-env/
+# Only service sources and build inputs belong in the Docker context.
+*
+!requirements-core.txt
+!docker/entrypoint.sh
+!ai/
+!api/
+!LICENSE
 
-# Secrets / local env
-.env
-.env.*
-!.env.example
-
-# IDE / OS
-.vscode/
-.idea/
-.DS_Store
-*.swp
-
-# Boxer is mounted at runtime so checkpoint changes do not require rebuilding.
-boxer/
-
-# Model checkpoints / weights
-checkpoints/
-*.pt
-*.pth
-*.safetensors
-
-# Local/generated artifacts
-*.tar
-*.log
-outputs/
+ai/imgs/
+**/__pycache__/
+**/*.py[cod]
+**/.DS_Store
+**/.env*
+**/*.ckpt
+**/*.pt
+**/*.pth
+**/*.safetensors

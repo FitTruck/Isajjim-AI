@@ -1,10 +1,9 @@
 """/health, /gpu-status."""
 
-import torch
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from api.config import device
+from ai.gpu import get_gpu_pool
 
 router = APIRouter()
 
@@ -21,21 +20,29 @@ async def root():
 
 @router.get("/health")
 async def health_check():
-    return {"status": "healthy", "device": str(device)}
+    try:
+        ready = get_gpu_pool().ready_devices
+    except RuntimeError:
+        ready = []
+    # Keep the public "cuda" spelling even for cuda:N.
+    device = ready[0].partition(":")[0] if ready else "unavailable"
+    return {"status": "healthy", "device": device}
 
 
 @router.get("/gpu-status")
 async def gpu_status():
     try:
-        from ai.gpu import get_gpu_pool
-
         return JSONResponse(get_gpu_pool().get_status())
-    except Exception as e:
+    except RuntimeError as e:
         return JSONResponse(
             {
                 "error": str(e),
-                "total_gpus": 1 if torch.cuda.is_available() else 0,
-                "available_gpus": 1 if torch.cuda.is_available() else 0,
+                "total_devices": 0,
+                "available_devices": 0,
+                "devices": {},
+                # Legacy keys for probes that run before startup.
+                "total_gpus": 0,
+                "available_gpus": 0,
                 "pipelines_initialized": 0,
                 "gpus": {},
             }

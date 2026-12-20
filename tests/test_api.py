@@ -1,44 +1,111 @@
-"""API smoke tests via FastAPI TestClient (no real GPU/model needed for /health)."""
+"""API smoke tests. The fake pipeline still downloads images and posts callbacks."""
 
+import io
+
+import httpx
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+from api.app import app
 
 
 @pytest.fixture
-def client():
-    # Importing api triggers torch import; that's OK for /health.
-    from fastapi.testclient import TestClient
-
-    from api.app import app
-
-    return TestClient(app)
+async def client():
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        yield client
 
 
 class TestHealth:
-    def test_health_endpoint(self, client):
-        r = client.get("/health")
+    async def test_health_uses_the_first_working_device(self, client, monkeypatch):
+        from ai import pipeline
+        from ai.config import Config
+
+        def load(device):
+            if device == "cuda:0":
+                raise RuntimeError("model unavailable")
+            return object()
+
+        monkeypatch.setattr(Config, "DEVICES", "cuda:0,cpu")
+        monkeypatch.setattr(pipeline, "create_pipeline", load)
+        async with app.router.lifespan_context(app):
+            assert (await client.get("/health")).json()["device"] == "cpu"
+            assert (await client.get("/gpu-status")).json()["pipelines_initialized"] == 1
+
+    async def test_health_endpoint(self, client):
+        r = await client.get("/health")
         assert r.status_code == 200
         body = r.json()
         assert body["status"] == "healthy"
-        assert "device" in body
+        assert body["device"] == "unavailable"
 
-    def test_gpu_status_endpoint(self, client):
-        r = client.get("/gpu-status")
+    async def test_gpu_status_endpoint(self, client):
+        r = await client.get("/gpu-status")
         assert r.status_code == 200
         body = r.json()
         # Pool may not be initialized in unit tests; the route still returns a dict.
         assert "total_gpus" in body
         assert "gpus" in body
+        assert body["available_devices"] == body["pipelines_initialized"] == 0
 
 
 class TestAnalyzeFurniture:
-    def test_empty_image_urls_rejected(self, client):
+    async def test_download_and_callback_over_http(self, client, monkeypatch):
+        from ai.config import Config
+        from api.services import callback
+
+        callbacks = []
+
+        async def photo(request):
+            buffer = io.BytesIO()
+            Image.new("RGB", (120, 80)).save(buffer, format="PNG")
+            return web.Response(body=buffer.getvalue(), content_type="image/png")
+
+        async def receive(request):
+            token = request.headers.get("X-Internal-Token")
+            callbacks.append((request.path, token, await request.json()))
+            return web.Response(status=204)
+
+        backend = web.Application()
+        backend.router.add_get("/photo", photo)
+        backend.router.add_post("/estimates/{id}/callback", receive)
+        monkeypatch.setattr(Config, "PIPELINE_MODE", "fake")
+        monkeypatch.setattr(Config, "DEVICES", "cpu")
+        monkeypatch.setattr(callback, "X_INTERNAL_TOKEN", "test-token")
+        async with TestServer(backend) as server:
+            origin = str(server.make_url("/"))
+            monkeypatch.setattr(
+                callback, "CALLBACK_URL_TEMPLATE", origin + "estimates/{estimateId}/callback"
+            )
+            async with app.router.lifespan_context(app):
+                for estimate_id, paths in [(7, ["missing", "photo"]), (8, ["missing"])]:
+                    urls = [{"id": i, "url": origin + path} for i, path in enumerate(paths, 1)]
+                    response = await client.post(
+                        "/analyze-furniture", json={"estimate_id": estimate_id, "image_urls": urls}
+                    )
+                    assert response.json()["status"] == "processing"
+
+        assert len(callbacks) == 2
+        path, token, payload = callbacks[0]
+        assert (path, token) == ("/estimates/7/callback", "test-token")
+        assert payload["results"][0] == {"image_id": 1, "objects": []}
+        assert payload["results"][1]["image_id"] == 2
+        assert payload["results"][1]["objects"][0]["width"] == 2000
+        assert callbacks[1] == (
+            "/estimates/8/callback", "test-token", {"error": "All images failed to process"}
+        )
+
+    async def test_empty_image_urls_rejected(self, client):
         # Pydantic min_length=1 → 422
-        r = client.post("/analyze-furniture", json={"estimate_id": 1, "image_urls": []})
+        r = await client.post("/analyze-furniture", json={"estimate_id": 1, "image_urls": []})
         assert r.status_code == 422
 
-    def test_too_many_image_urls_rejected(self, client):
+    async def test_too_many_image_urls_rejected(self, client):
         urls = [{"id": i, "url": f"https://x/{i}.jpg"} for i in range(21)]
-        r = client.post(
+        r = await client.post(
             "/analyze-furniture", json={"estimate_id": 1, "image_urls": urls}
         )
         assert r.status_code == 422

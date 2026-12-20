@@ -25,6 +25,17 @@ def test_factory_rejects_unknown_mode(monkeypatch):
         create_pipeline("cpu")
 
 
+def test_server_rejects_missing_boxer_weights(monkeypatch, tmp_path):
+    from ai.pipeline import furniture_pipeline
+
+    monkeypatch.setattr(Config, "PIPELINE_MODE", "boxer")
+    monkeypatch.setattr(Config, "BOXER_CHECKPOINT", str(tmp_path / "missing.ckpt"))
+    monkeypatch.setattr(furniture_pipeline, "Owlv2Detector", lambda device: object())
+    monkeypatch.setattr(furniture_pipeline, "DepthEstimator", lambda device: object())
+    with pytest.raises(RuntimeError, match="BoxerNet"):
+        create_pipeline("cpu")
+
+
 def test_fake_objects_use_backend_contract_units_and_labels():
     result = FakePipeline().process_pil(Image.new("RGB", (400, 200)), image_id=7)
     payload = FurniturePipeline.to_json_response([result])
