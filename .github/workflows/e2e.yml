@@ -14,6 +14,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read # 미리 빌드한 E2E 이미지를 받는다(FitTruck/isajjim-e2e)
 
 jobs:
   e2e:
