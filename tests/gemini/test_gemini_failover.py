@@ -2,6 +2,7 @@
 import json
 import socket
 import ssl
+from http.client import IncompleteRead
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -86,6 +87,45 @@ def test_no_fallback_on_blocked_answer(chain):
     blocked.getresponse.return_value.read.return_value = b'{"promptFeedback":{"blockReason":"SAFETY"}}'
     chain.side_effect = [blocked]
     assert run().error and chain.call_count == 1
+
+
+@pytest.mark.parametrize("reason", ["SAFETY", "PROHIBITED_CONTENT", "RECITATION"])
+def test_no_fallback_when_generation_was_stopped_by_policy(chain, reason):
+    stopped = reply()
+    stopped.getresponse.return_value.read.return_value = json.dumps(
+        {"candidates": [{"finishReason": reason}]}).encode()
+    chain.side_effect = [stopped]
+    assert run().error and chain.call_count == 1
+
+
+@pytest.mark.parametrize("body", [
+    b'{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"{"}]}}]}',
+    b'{"candidates":[]}', b'{"candidates":', b"[]", b'"text"',
+    json.dumps({"candidates": [{"finishReason": "STOP", "content": {
+        "parts": [{"text": '{"objects":[{"label":"unknown"}]}'}]}}]}).encode(),
+])
+def test_unusable_answer_moves_to_next_model(chain, caplog, body):
+    broken = reply()
+    broken.getresponse.return_value.read.return_value = body
+    chain.side_effect = [broken, reply()]
+    result = run()
+    assert not result.error and result.objects == []
+    assert chain.call_count == 2 and "status=InvalidResponse" in caplog.text
+
+
+def test_interrupted_answer_moves_to_next_model(chain):
+    broken = reply()
+    broken.getresponse.return_value.read.side_effect = IncompleteRead(b"{")
+    chain.side_effect = [broken, reply()]
+    assert not run().error and chain.call_count == 2
+
+
+def test_usage_of_an_unusable_answer_is_still_logged(chain, caplog):
+    broken = reply(answer="{")
+    chain.side_effect = [broken, reply()]
+    with caplog.at_level("INFO"):
+        run()
+    assert caplog.text.count("gemini_usage") == 2
 
 
 def test_all_unavailable_or_malformed_final_response_fails_closed(chain):
