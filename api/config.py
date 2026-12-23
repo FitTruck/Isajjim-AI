@@ -5,7 +5,7 @@ import re
 
 from yarl import URL
 
-from ai.config import Config
+from common.config import Config
 
 # ---- Pre-torch env -------------------------------------------------------
 os.environ.setdefault("OMP_NUM_THREADS", "4")

@@ -1,6 +1,6 @@
 # Boxer 모드 기술 설계 문서 (TDD)
 
-> 본 문서는 `Isajjim-AI` 저장소의 Boxer 모드 실제 코드 (`ai/`, `api/`, `tests/`)를 기반으로
+> 본 문서는 `Isajjim-AI` 저장소의 Boxer 모드 실제 코드 (`boxer/`, `common/`, `api/`, `tests/`)를 기반으로
 > 작성된 기술 설계 문서다. 모든 파일/심볼 참조는 `path:line` 형식으로 표기되어
 > 코드와 직접 대응시킬 수 있다.
 
@@ -39,19 +39,20 @@ POST /analyze-furniture → FastAPI BackgroundTasks → 즉시 processing 응답
 | 레이어 | 디렉토리 | 책임 |
 |--------|----------|------|
 | HTTP 및 작업 관리 | `api/` | 요청 검증, 다운로드와 추론 조율, 콜백 |
-| 자원 관리 | `ai/gpu/` | 장치별 파이프라인, 가용 장치 대기열, 동시 처리 제한 |
-| 추론 | `ai/pipeline/` | 이미지 변환, 가구 검출, 깊이와 치수 추정, 결과 변환 |
+| 자원 관리 | `common/gpu_pool_manager.py` | 장치별 파이프라인, 가용 장치 대기열, 동시 처리 제한 |
+| 추론 | `boxer/` | 가구 검출, 깊이와 치수 추정 |
+| 공통 | `common/` | 이미지 변환, 결과 형식, 치수 범위, 사진 간 연결 |
 
 ---
 
 ## 3. 추론 파이프라인
 
-### 3.1 파이프라인 오케스트레이션 (`ai/pipeline/furniture_pipeline.py`)
+### 3.1 파이프라인 오케스트레이션 (`boxer/pipeline.py`)
 
 핵심 데이터 클래스:
 
 ```python
-# ai/pipeline/base.py
+# common/base.py
 @dataclass
 class DetectedObject:
     image_id: Optional[int]
@@ -89,20 +90,20 @@ class DetectedObject:
 4. `obb_by_idx = {obb.input_index: obb for obb in obbs}` → detection index 기반
    1:1 매칭. 동명 라벨이 여러 개여도 안정적.
 
-### 3.2 Stage 1 — `ImageFetcher` (`ai/pipeline/image_fetch.py`)
+### 3.2 Stage 1 — `ImageFetcher` (`common/image_fetch.py`)
 
 - 한 견적 안에서 `aiohttp.ClientSession`을 공유한다. URL별 제한 시간은 30초이며 쿠키는 공유하지 않는다.
 - 이미지 디코딩 및 로컬 파일 읽기는 작업 스레드에서 실행한다.
 - 로컬 경로 지원: `file://` prefix 또는 `/`로 시작하는 절대 경로.
 - 실패 시 `None` 반환 (호출자가 `PipelineResult.error`로 변환).
 
-### 3.3 Stage 2 — `Owlv2Detector` (`ai/pipeline/owlv2_detection.py`)
+### 3.3 Stage 2 — `Owlv2Detector` (`boxer/owlv2_detection.py`)
 
 OWLv2 (`google/owlv2-base-patch16-ensemble`) 기반 텍스트-프롬프트 open-vocabulary 탐지기.
 boxer 원본의 OWLv2 사용 노선을 따르되, 가구/실내 물품에 특화된 LVIS+ 서브셋을
 프롬프트로 사용한다.
 
-**클래스 어휘** (`ai/pipeline/lvisplus_classes.csv`):
+**클래스 어휘** (`common/lvisplus_classes.csv`):
 - LVIS+에서 큐레이션된 93개 클래스 (sofa, chair, refrigerator, vase, …).
 - CSV는 OWLv2가 직접 프롬프트로 쓰는 어휘이자, 동시에 응답 필터 역할 (CSV에 없는
   카테고리는 검출되지 않음 → `filter_excluded` 같은 별도 단계 불필요).
@@ -124,7 +125,7 @@ self.prompts = [f"a photo of a {lbl}" for lbl in self.display_labels]
 - `scores` (N,) float32
 - `labels` (list[str]) 공백 정규화된 LVIS 라벨
 
-### 3.4 Stage 3 — `DepthEstimator` (`ai/pipeline/depth_estimation.py`)
+### 3.4 Stage 3 — `DepthEstimator` (`boxer/depth_estimation.py`)
 
 Apple Depth Pro(`apple/DepthPro-hf`)만 사용한다. metric depth와 **focal length**를
 함께 예측하므로 BoxerNet에 실제 intrinsics를 넘길 수 있다.
@@ -147,7 +148,7 @@ class DepthResult:
 > 카메라 좌표계 unprojection 로직은 BoxerLifter 내부의 `_depth_to_sdp`에서 직접
 > 수행하며, DepthEstimator는 depth + focal length만 제공한다.
 
-### 3.5 Stage 4 — `BoxerLifter` (`ai/pipeline/boxer_lifter.py`)
+### 3.5 Stage 4 — `BoxerLifter` (`boxer/lifter.py`)
 
 Meta `facebookresearch/boxer`의 `BoxerNet`을 wrapping.
 
@@ -172,12 +173,12 @@ Meta `facebookresearch/boxer`의 `BoxerNet`을 wrapping.
      같은 gravity-aligned world 프레임에 둔다.
    - `bb2d`: `(1, M, 4)` boxer 순서 `(x1, x2, y1, y2)` — `_to_boxer_order`로 변환.
 4. **추론**: GPU별 autocast 정밀도 — Ampere+/L4 bf16, Turing/T4 fp16, MPS/CPU fp32
-   (`ai/gpu/precision.py`).
+   (`boxer/precision.py`).
 5. **결과 파싱** (`_to_results`):
    - `obb_w.bb3_diagonal` (M,3) `(footprint_a, footprint_b, vertical)` →
      `(width_m, depth_m, height_m)`. **3번째 성분이 중력 기준 수직축(height)**이며,
      앞 두 성분은 90° yaw 대칭으로 교환되는 수평 footprint 쌍이다
-     (`tests/test_boxer_axis.py`가 이 순서를 고정).
+     (`tests/boxer/test_boxer_axis.py`가 이 순서를 고정).
    - `obb_w.bb3_volumes` (M,) → `volume_m3`.
    - `obb_w.bb3_center_world` (M,3) → `center_world`.
    - `obb_w.prob < conf_threshold(0.2)` 항목은 드롭.
@@ -195,7 +196,7 @@ Meta `facebookresearch/boxer`의 `BoxerNet`을 wrapping.
 
 ---
 
-## 4. GPU 풀 매니저 (`ai/gpu/gpu_pool_manager.py`)
+## 4. GPU 풀 매니저 (`common/gpu_pool_manager.py`)
 
 ### 4.1 초기화와 배정
 
@@ -345,21 +346,21 @@ URL ─▶ ImageFetcher.fetch_async ─▶ PIL.Image (RGB)
 
 ---
 
-## 7. 설정 (`ai/config.py`, `api/config.py`)
+## 7. 설정 (`boxer/config.py`, `common/config.py`, `api/config.py`)
 
 ### 7.1 환경변수 매트릭스
 
 | Var | Default | 위치 | 설명 |
 |-----|---------|------|------|
-| `OWLV2_MODEL` | `google/owlv2-base-patch16-ensemble` | `ai/config.py` | OWLv2 HF repo id |
-| `OWLV2_CONFIDENCE` | `0.25` | `ai/config.py` | 탐지 임계값 |
-| `OWLV2_CHUNK_SIZE` | `256` | `ai/config.py` | 텍스트 프롬프트 chunk 크기 |
-| `OWLV2_CLASSES_CSV` | (없음 → `ai/pipeline/lvisplus_classes.csv`) | `ai/config.py` | LVIS+ 클래스 CSV 경로 override |
-| `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | `ai/config.py` | HF repo id |
-| `BOXER_REPO_PATH` | `<repo>/boxer` | `ai/config.py:27` | `facebookresearch/boxer` 클론 경로 (기본 위치에 클론 시 생략 가능) |
-| `BOXER_CHECKPOINT` | (없음) | `ai/config.py:31` | BoxerNet 체크포인트(`.ckpt`) 절대 경로 — **필수**. 파일명에 구성 해시가 붙어 버전마다 다름 (예: `boxernet_hw960in4x6d768-3e37cfc4.ckpt`) |
-| `PIPELINE_MODE` | `boxer` | `ai/config.py` | `boxer`(실제 모델) 또는 `fake`(E2E용: 이미지 다운로드·콜백은 실제, 추론만 고정 결과). 그 외 값이면 기동 실패 |
-| `DEVICES` | (없음 → 자동 검출) | `ai/config.py` | 예: `cuda:0,cuda:1` |
+| `OWLV2_MODEL` | `google/owlv2-base-patch16-ensemble` | `boxer/config.py` | OWLv2 HF repo id |
+| `OWLV2_CONFIDENCE` | `0.25` | `boxer/config.py` | 탐지 임계값 |
+| `OWLV2_CHUNK_SIZE` | `256` | `boxer/config.py` | 텍스트 프롬프트 chunk 크기 |
+| `OWLV2_CLASSES_CSV` | (없음 → `common/lvisplus_classes.csv`) | `boxer/config.py` | LVIS+ 클래스 CSV 경로 override |
+| `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | `boxer/config.py` | HF repo id |
+| `BOXER_REPO_PATH` | `<repo>/third_party/boxer` | `boxer/config.py` | `facebookresearch/boxer` 클론 경로 (기본 위치에 클론 시 생략 가능) |
+| `BOXER_CHECKPOINT` | (없음) | `boxer/config.py` | BoxerNet 체크포인트(`.ckpt`) 절대 경로 — **필수**. 파일명에 구성 해시가 붙어 버전마다 다름 (예: `boxernet_hw960in4x6d768-3e37cfc4.ckpt`) |
+| `PIPELINE_MODE` | `boxer` | `common/config.py` | `boxer`(실제 모델) 또는 `fake`(E2E용: 이미지 다운로드·콜백은 실제, 추론만 고정 결과). 그 외 값이면 기동 실패 |
+| `DEVICES` | (없음 → 자동 검출) | `common/config.py` | 예: `cuda:0,cuda:1` |
 | `OMP/OPENBLAS/MKL_NUM_THREADS` | `4` | `api/config.py:6-8` | torch import 전 강제 |
 | `PYTORCH_ENABLE_MPS_FALLBACK` | `1` | `api/config.py:9` | macOS MPS 미지원 op CPU 폴백 |
 | `CALLBACK_URL_TEMPLATE` | `https://api.isajjim.kro.kr/.../{estimateId}/callback` | `api/config.py:28` | 백엔드 콜백 URL |
@@ -401,7 +402,7 @@ markers =
 | `e2e_pipeline.py` (스크립트) | OWLv2 + Depth Pro + BoxerNet 풀 스택 스모크 | ✅ |
 
 **모델 가중치가 필요한 경로** (실제 OWLv2 / DepthPro / BoxerNet 추론)는 단위 테스트
-범위 밖이며, boxer 체크포인트가 있는 환경에서 `tests/e2e_pipeline.py`로 수동 검증한다.
+범위 밖이며, boxer 체크포인트가 있는 환경에서 `tests/boxer/e2e_pipeline.py`로 수동 검증한다.
 
 특이 사항:
 - `test_gpu_pool.py`는 대기열의 반납 시점을 확인한다 — `release()` 후
@@ -504,7 +505,7 @@ BoxerNet 로드를 확인한다. 가중치 없이 실행하는 E2E는 `PIPELINE_
 > 오차의 주범은 **검출기가 아니라 단일 이미지 3D lift의 카메라 자세(pose)** 였다.
 > 상세 실험 노트: [검출기 비교와 3D 기하](owlv2-vs-sam3-and-geometry.md).
 
-### 12.1 (핵심) 중력 정렬 pose — `ai/pipeline/boxer_lifter.py`
+### 12.1 (핵심) 중력 정렬 pose — `boxer/lifter.py`
 
 BoxerNet은 넘겨받은 world←cam pose에서 중력을 유도한다
 (`boxernet.py`의 `gravity_align_T_world_cam(T_wc, z_grav=True)`, world gravity = `-Z`).
@@ -531,7 +532,7 @@ sdp = self._depth_to_sdp(depth_r, cam_fx=fx, cam_fy=fy, cx=cx, cy=cy,
 **실측 효과** (`img.png` 소파): `3812×262×1010mm`(깊이 26cm, 불가능) →
 `2628×703×1094mm`(현실적), 의자 높이 `1609 → 579mm`.
 
-### 12.2 focal 오추정 폴백 — `ai/pipeline/boxer_lifter.py`
+### 12.2 focal 오추정 폴백 — `boxer/lifter.py`
 
 Depth Pro가 가끔 비정상 focal(초광각/초협각)을 반환 → metric 스케일이 붕괴한다.
 `focal/width`가 `[0.5, 2.5]` 밖이면 기본 FOV로 폴백한다.
@@ -544,7 +545,7 @@ if focal_length_px:
         focal_length_px = None   # → fx = fy = target * 0.75 기본 핀홀
 ```
 
-### 12.3 GeoCalib per-image gravity + focal (opt-in) — `ai/pipeline/gravity_estimation.py`
+### 12.3 GeoCalib per-image gravity + focal (opt-in) — `boxer/gravity_estimation.py`
 
 기울어진 사진은 12.1의 수평 기본값이 깨진다. GeoCalib(Veicht 2024)로 단일 이미지에서
 카메라 중력/focal을 추정해 `gravity_down_cam`으로 넘긴다. 기본 off, `--geocalib`로 on
@@ -573,7 +574,7 @@ focal_px = float(res["camera"].f...)
 느리고** recall이 낮다. → **프로덕션은 OWLv2 유지 + 후처리(threshold/NMS)**.
 즉 치수 정확도의 병목은 검출기가 아니라 **기하/depth**다(12.1이 핵심 레버).
 
-### 12.5 클래스별 치수 sanity 보정 — `ai/pipeline/dimension_bounds.py`
+### 12.5 클래스별 치수 sanity 보정 — `common/dimension_bounds.py`
 
 12.1~12.3으로도 어려운 장면(대형·사선 침대 등)에선 BoxerNet이 물리적으로 불가능한
 치수(예: 침대 높이 2.4m)를 내놓는다. 검출 taxonomy가 고정이므로 **클래스별 물리 범위로
@@ -613,18 +614,20 @@ w_mm, d_mm, h_mm, corrections = sanitize_dims(label, w_mm, d_mm, h_mm)  # proces
 | `api/routes/health.py` | `health_check`, `gpu_status` | 운영용 |
 | `api/services/analysis.py` | `analyze_images` | 이미지별 다운로드, 배정, 추론 |
 | `api/services/callback.py` | `send_callback` | 백엔드 콜백 |
-| `ai/config.py` | `Config`, `get_available_devices` | 추론 환경 설정 |
-| `ai/gpu/gpu_pool_manager.py` | `GPUPoolManager`, `pipeline_context` | 멀티 디바이스 풀 |
-| `ai/pipeline/base.py` | `ImagePipeline`, `DetectedObject`, `PipelineResult` | 실행과 응답 형식 |
-| `ai/pipeline/furniture_pipeline.py` | `FurniturePipeline` | 실제 모델 추론 |
-| `ai/pipeline/image_fetch.py` | `ImageFetcher` | URL→PIL |
-| `ai/pipeline/owlv2_detection.py` | `Owlv2Detector`, `_load_lvis_classes` | OWLv2 텍스트-프롬프트 2D 탐지 |
-| `ai/pipeline/depth_estimation.py` | `DepthEstimator`, `DepthResult` | Depth Pro metric depth + focal |
-| `ai/pipeline/boxer_lifter.py` | `BoxerLifter`, `BoxerObb` (`input_index` 포함) | 3D OBB lifting |
-| `ai/pipeline/lvisplus_classes.csv` | (데이터) | OWLv2 프롬프트 어휘 (93개) |
+| `api/pipelines.py` | `create_pipeline` | 실행 모드별 파이프라인 생성 |
+| `boxer/config.py` | `BoxerConfig` | 로컬 모델 설정 |
+| `common/config.py` | `Config`, `get_available_devices` | 실행 모드와 장치 설정 |
+| `common/gpu_pool_manager.py` | `GPUPoolManager`, `pipeline_context` | 멀티 디바이스 풀 |
+| `common/base.py` | `ImagePipeline`, `DetectedObject`, `PipelineResult` | 실행과 응답 형식 |
+| `boxer/pipeline.py` | `FurniturePipeline` | 실제 모델 추론 |
+| `common/image_fetch.py` | `ImageFetcher` | URL→PIL |
+| `boxer/owlv2_detection.py` | `Owlv2Detector`, `_load_lvis_classes` | OWLv2 텍스트-프롬프트 2D 탐지 |
+| `boxer/depth_estimation.py` | `DepthEstimator`, `DepthResult` | Depth Pro metric depth + focal |
+| `boxer/lifter.py` | `BoxerLifter`, `BoxerObb` (`input_index` 포함) | 3D OBB lifting |
+| `common/lvisplus_classes.csv` | (데이터) | OWLv2 프롬프트 어휘 (93개) |
 | `tests/conftest.py` | (sys.path 설정) | repo root import 가능하게 |
-| `tests/test_*.py` | — | 단위 테스트 (모델 가중치 불요) |
-| `tests/e2e_pipeline.py` | — | OWLv2 + Depth Pro + BoxerNet 전체 스모크 |
+| `tests/{boxer,common,api}/test_*.py` | — | 단위 테스트 (모델 가중치 불요) |
+| `tests/boxer/e2e_pipeline.py` | — | OWLv2 + Depth Pro + BoxerNet 전체 스모크 |
 
 ## 부록 B. 외부 의존 모델
 

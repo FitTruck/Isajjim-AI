@@ -1,7 +1,8 @@
 # Boxer 모드 최적화 기록
 
 > 원본 [facebookresearch/boxer](https://github.com/facebookresearch/boxer) 대비 **팀이 설계·추가한 최적화만** 기록한다.
-> `boxer/` 서브디렉토리(Meta 원본)는 대상이 아니며, `ai/`·`api/`의 변경만 기록한다.
+> `third_party/boxer/`(Meta 원본)는 대상이 아니며, `boxer/`·`common/`·`api/`의 변경만 기록한다.
+> `ai/pipeline/4_boxer.py`처럼 지금 없는 경로는 해당 커밋 당시의 위치다.
 > 배경: 원본 boxer는 **posed 멀티뷰/egocentric(known pose·LiDAR)** 용 → 팀은 이를
 > **"단일 업로드 가구 사진"** 에 맞게 적응시켰다. 그래서 팀 최적화의 무게중심은
 > **속도가 아니라 3D 기하 정확도(현실적 mm 치수)** 에 있다.
@@ -44,7 +45,7 @@
 - **무엇**: 기울어진 사진용으로 단일 이미지에서 카메라 중력/focal을 GeoCalib(Veicht 2024)로 추정해 `gravity_down_cam`으로 전달.
 - **원본 대비**: 기본 **off**(`--geocalib`로 on) — 서버 기본 경로엔 의존성·지연 추가 없음. 레벨 이미지에선 A-1 기본값으로 정확히 환원됨을 수식 검증.
 - **실측 효과**: 테스트 2장 모두 "거의 수평"(pitch 2.5°/-0.1°) 판정 → 기본값이 옳았음을 검증. 기울어진 사진 이득 실증은 **미완**.
-- **근거**: `ai/pipeline/gravity_estimation.py`, commit `1318756`, tdd §12.3
+- **근거**: `boxer/gravity_estimation.py`, commit `1318756`, tdd §12.3
 - **날짜**: 2026-05 · **분류**: A
 
 #### A-4. 클래스별 치수 sanity 보정
@@ -52,8 +53,8 @@
 - **원본 대비**: OWLv2 어휘 95종 전부 커버(91 bounded + 비큐보이드 8종 통과). 범위 안→유지, 살짝 벗어남→가까운 경계 clamp, 심함(`<0.5·min` 또는 `>2·max`)→클래스 표준값(범위 중앙) 대체. 수평축(width/depth)은 long/short 정렬 후 footprint 검사, 수직축(height)은 중력 기준 그대로. 한국 규격 반영(매트리스~2000mm, 장롱 자/303mm, KS 책상 ~700-750mm). 모든 보정은 `[sanitize]` 로그.
 - **실측 효과**: 침대 `2062×1372×2375` → `2062×1372×450mm`, 책상 높이 `1381 → 760mm`.
 - **보정률(실측, 2026-06-01, 로컬 5장/63객체, Mac MPS)**: **객체 78%**(49/63 전체) / **89%**(49/55 bounded)가 ≥1축 보정, **축 보정률 49.7%**(82/165). 유형: clamp(경미) 68 / severe→typical(심각) 14. 최다 보정 클래스: cushion 9·lamp 7·pillow 4·drawer 4(소형 연성 객체). ⚠ **89%는 매우 높은 보정률** → monocular depth/geometry 자체가 여전히 약하고 sanitizer가 광범위하게 마스킹 중이라는 신호(tdd §12.5의 경고가 실측으로 확인됨). 표본 작음(n=63, 실내 가구 밀집 이미지 편향) 주의.
-- **재측정(2026-06-10, 동일 5장·옛 bounds·실모델 재추론)**: 객체 보정률 **75.8%**(47/62 bounded), 축 45.2%, severe 객체 6.5%. 89%→76 하락의 유력 원인은 6/9 OBB 수직축 라벨링 수정(`a323388`) — 단 분모 변화(55→62 bounded)·검출 변동이 섞여 있고 6/1 raw 기록이 없어 엄밀 분해는 불가. 최다 보정은 여전히 cushion 8·curtain 7·pillow 6(소형·연성) → **기하가 주 병목이라는 결론 유효**. `scripts/correction_rate.py`로 재현.
-- **근거**: `ai/pipeline/dimension_bounds.py`, commit `ec9f6d3`/`7ed1f54`, tdd §12.5. `SANITIZE_DIMENSIONS` env(기본 on)로 토글.
+- **재측정(2026-06-10, 동일 5장·옛 bounds·실모델 재추론)**: 객체 보정률 **75.8%**(47/62 bounded), 축 45.2%, severe 객체 6.5%. 89%→76 하락의 유력 원인은 6/9 OBB 수직축 라벨링 수정(`a323388`) — 단 분모 변화(55→62 bounded)·검출 변동이 섞여 있고 6/1 raw 기록이 없어 엄밀 분해는 불가. 최다 보정은 여전히 cushion 8·curtain 7·pillow 6(소형·연성) → **기하가 주 병목이라는 결론 유효**. `scripts/boxer/correction_rate.py`로 재현.
+- **근거**: `common/dimension_bounds.py`, commit `ec9f6d3`/`7ed1f54`, tdd §12.5. `SANITIZE_DIMENSIONS` env(기본 on)로 토글.
 - **한계**: prior 보정이라 부피 견적엔 실용적이나 개별 "측정" 정확도가 오른 건 아님. 보정률↑ = depth/geometry 손봐야 한다는 신호.
 - **날짜**: 2026-05 · **분류**: A
 
@@ -61,14 +62,14 @@
 - **무엇**: ① long/short 독립 보정이 footprint 순서를 역전시키던 버그 수정(예: recliner short severe→typical 950mm > long 720mm — 적대적 설계검토에서 실행 재현). ② `SANITIZE_MODE=fused`: 범위 밖 축을 BoxerNet aleatoric prob(=1/(1+σ²))로 경계↔클래스 typical 사이 log-공간 연속 보간(`lam=α^(1+2(1−p))`, α=1−log(위반배율)/log2 — 경계 연속·2× 위반 시 typical 수렴), 3축 동방향·유사배율 위반은 aspect 보존 등비보정. **기본값 clamp(기존 동작 유지)**.
 - **원본 대비**: 신규(A-4 확장). 초기 구현의 경계 불연속 결함(prob=0.5에서 −139mm 점프)은 코드리뷰에서 발견·수정, 연속성 테스트로 고정.
 - **실측 효과**: 외부 표준 GT 앵커 3점(삼성 세탁기/건조기 spec, 65" TV)에서 fused가 clamp 대비 축 log-MAE 0.143→0.138, 부피 MRE 0.581→0.543. ⚠ n=3은 일화 수준 → 실측 GT 20+ 확보 후 기본 전환 재검토.
-- **근거**: `ai/pipeline/dimension_bounds.py`, `tests/test_dimension_bounds_fused.py`, `scripts/eval_sanitizer.py`, commit `be2687c`
+- **근거**: `common/dimension_bounds.py`, `tests/common/test_dimension_bounds_fused.py`, `scripts/boxer/eval_sanitizer.py`, commit `be2687c`
 - **날짜**: 2026-06-10 · **분류**: A
 
 #### A-6. 클래스 bounds 교정 — 대형 가전·TV가 정답을 깎던 구간 제거
 - **무엇**: automatic washer/washing machine long 상한 700→830(삼성 그랑데 21kg 드럼 796mm), washer dryer 720→880(히트펌프 건조기 844mm), tv/television set height 800→950·long 1800→1950(65" 패널 1450×830, Danawa spec).
 - **원본 대비**: A-4 bounds 테이블의 데이터 교정. GT 앵커 실측이 "모델이 맞혀도 sanitizer가 틀리게 만드는" 구간을 드러냄.
 - **실측 효과**: A-4 동일조건 보정률 75.8%→74.2%(−1.6%p). 건조기 폭 예측 737mm가 720 clamp 대신 통과(|log err| 0.159→0.136).
-- **근거**: `ai/pipeline/dimension_bounds.py`, `scripts/correction_rate.py`, commit `5b0d2b5`
+- **근거**: `common/dimension_bounds.py`, `scripts/boxer/correction_rate.py`, commit `5b0d2b5`
 - **날짜**: 2026-06-10 · **분류**: A
 
 ### B. 검출
@@ -87,8 +88,8 @@
 #### C-1. GPU 풀 — no-polling 세마포어 스케줄링 + 멀티-GPU 병렬
 - **무엇**: GPU 리소스 풀을 세마포어로 관리, 폴링 sleep 제거.
 - **원본 대비**: 원본 boxer엔 서빙 계층 없음(신규). 대기 코루틴이 즉시 dispatch → 큐잉 latency 사실상 0. 라운드로빈으로 이미지 N장을 N개 디바이스에 진짜 병렬(`asyncio.gather`). startup 시 모델 사전 로드.
-- **실측 효과**: acquire/release **~50ms** (기존 폴링 구현이면 ≥500ms로 반올림됐을 것 — `tests/test_gpu_pool.py`로 검증).
-- **근거**: `ai/gpu/gpu_pool_manager.py:11`, commit `b48a48a`
+- **실측 효과**: acquire/release **~50ms** (기존 폴링 구현이면 ≥500ms로 반올림됐을 것 — `tests/common/test_gpu_pool.py`로 검증).
+- **근거**: `common/gpu_pool_manager.py:11`, commit `b48a48a`
 - **날짜**: 2026-05 · **분류**: C
 
 #### C-2. process_pil 워커 스레드 offload
@@ -102,8 +103,8 @@
 - **무엇**: 초기화에 성공한 장치만 FIFO 대기열에 등록한다. 다운로드와 RGB 디코딩을 장치 배정 전에 처리하고, 한 견적의 HTTP 연결을 재사용한다. 전체 요청에서 동시에 처리하는 사진 수는 정상 장치당 두 장으로 제한한다.
 - **원본 대비**: Meta 원본에 없는 서버 작업 분배 계층이다. 기존 C-1은 초기화 실패 장치도 배정하고 다운로드 중에도 장치를 점유했다. C-2의 추론 스레드는 유지한다.
 - **실측 효과**: 변경 전 `cb2a8d1`과 비교한 로컬 모의 시험에서 장치 2개 중 1개 실패 시 사진 4장의 정상 결과가 1장 → 4장으로 늘었다. 장치 1개, 사진 4장, 장당 다운로드와 추론을 각각 40ms로 고정한 5회 중앙값은 340ms → 214ms였다. 운영 GPU 처리량은 측정 전이다.
-- **정확도 확인**: Mac MPS에서 `ai/imgs/img.png` 한 장을 실제 세 모델로 분석했다. 리팩토링 전후 검출 객체 14개의 콜백 필드가 모두 일치했다.
-- **근거**: `ai/gpu/gpu_pool_manager.py`, `api/services/analysis.py`, `tests/test_gpu_pool.py`, `tests/test_analyze_route.py`, `tests/e2e_pipeline.py`
+- **정확도 확인**: Mac MPS에서 `scripts/boxer/imgs/img.png` 한 장을 실제 세 모델로 분석했다. 리팩토링 전후 검출 객체 14개의 콜백 필드가 모두 일치했다.
+- **근거**: `common/gpu_pool_manager.py`, `api/services/analysis.py`, `tests/common/test_gpu_pool.py`, `tests/api/test_analyze_route.py`, `tests/boxer/e2e_pipeline.py`
 - **날짜**: 2026-12-20 · **분류**: C
 
 ---
@@ -111,9 +112,9 @@
 ## 참고: 미적용 / 측정만 한 항목
 
 - **Depth Pro 단계가 파이프라인 최대 병목** — MPS 직접 실측 `~30s/img`(median 30.1s, 952M 파라미터, 추론 피크 ~9GB). CUDA(V100)면 0.3s라 ~100× MPS 페널티. 속도 최적화 시 1순위 대상. (실측: 이 Mac MPS, 2026-06-01)
-- **외부 표준 GT 앵커 4점 확보(2026-06-10)** — `scripts/eval_manifest.json`: 33.png 매트리스 K 1600×2000(사진 캡션 명시), 36.png 삼성 세탁기 796×686×984·건조기 844×686×984(제조사 spec), img_1.png 65" TV 1450×60×830. dimension_bounds prior와 독립인 측정 기준점. 진짜 정확도 검증엔 실측 GT 20~50객체가 필요(최우선 과제).
-- **⚠ 데이터 이슈: `ai/imgs/31.png` ≡ `35.png`(md5 동일)** — '이삿찜 데이터' CSV의 1번/3번 사진이 같은 파일. CSV는 GT가 아니라 개선 전/후 모델 출력 비교표임. 평가셋 수집 과정 점검 필요.
-- **평가 인프라(2026-06-10)** — `scripts/eval_ab.py`(검출·depth 캐시 paired A/B, A/A 노이즈 0.00mm 검증), `eval_sanitizer.py`, `correction_rate.py`, 공용 `eval_common.py`. 실험 정밀도는 MPS fp32 — 프로덕션(T4 fp16/L4 bf16) 채택 전 GPU 서버 재검증 필요.
+- **외부 표준 GT 앵커 4점 확보(2026-06-10)** — `scripts/boxer/eval_manifest.json`: 33.png 매트리스 K 1600×2000(사진 캡션 명시), 36.png 삼성 세탁기 796×686×984·건조기 844×686×984(제조사 spec), img_1.png 65" TV 1450×60×830. dimension_bounds prior와 독립인 측정 기준점. 진짜 정확도 검증엔 실측 GT 20~50객체가 필요(최우선 과제).
+- **⚠ 데이터 이슈: `scripts/boxer/imgs/31.png` ≡ `35.png`(md5 동일)** — '이삿찜 데이터' CSV의 1번/3번 사진이 같은 파일. CSV는 GT가 아니라 개선 전/후 모델 출력 비교표임. 평가셋 수집 과정 점검 필요.
+- **평가 인프라(2026-06-10)** — `scripts/boxer/eval_ab.py`(검출·depth 캐시 paired A/B, A/A 노이즈 0.00mm 검증), `eval_sanitizer.py`, `correction_rate.py`, 공용 `eval_common.py`. 실험 정밀도는 MPS fp32 — 프로덕션(T4 fp16/L4 bf16) 채택 전 GPU 서버 재검증 필요.
 
 ## 제외 / 기각 (최적화 아님 — 재시도 금지)
 

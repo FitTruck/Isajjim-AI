@@ -3,7 +3,7 @@
 > **진행 현황 (2026-06-10)**: P0 완료(평가 하네스 + GT 앵커 4점), P1 **기각**(sdp 변형 효과 ≈ 0 — opt.md 기각 섹션), P2 적용(footprint 역전 수정 + bounds 교정 = opt.md A-5/A-6, fused 모드는 기본 off). 다음 레버: 실측 GT 20~50객체(P0 잔여), P3 GeoCalib pitch 분포, P5 depth 백엔드 A/B.
 
 > **제안서**다. 적용·실측된 항목은 규칙대로 [opt.md](opt.md) 로그에만 기록한다.
-> 근거: 코드 직접 검토(`ai/pipeline/*`, `boxer/` 원본) + 기존 실측(opt.md A-4 보정률 89%,
+> 근거: 코드 직접 검토(당시 `ai/pipeline/*`, 지금은 `third_party/boxer/`에 있는 Meta 원본) + 기존 실측(opt.md A-4 보정률 89%,
 > 실험노트 §5 "병목은 검출이 아니라 기하").
 
 ## 진단 요약
@@ -12,9 +12,9 @@
 |---|------|------|
 | 1 | 치수 오차의 병목은 검출기가 아니라 **기하(pose/depth)** | 실험노트 §5 (OWLv2 vs SAM3 치수 동률) |
 | 2 | sanitizer 보정률 **89%**(bounded) → 기하가 여전히 약하고 prior가 광범위 마스킹 중 | opt.md A-4 실측 |
-| 3 | **GT(실측 치수)가 없다** — CSV(`ai/imgs/이삿찜 데이터`)는 개선 전/후 모델 출력 비교일 뿐 | CSV 컬럼 구조 |
-| 4 | 래퍼 3D conf threshold **0.2** ≠ 공식 기본 **0.5** | `ai/pipeline/4_boxer.py:61` vs `boxer/run_boxer.py:101` |
-| 5 | BoxerNet `prob = 1/(1+σ²)` (aleatoric 불확실성) — hard cut 외 미활용 | `boxer/boxernet/boxernet.py:199` |
+| 3 | **GT(실측 치수)가 없다** — CSV(`scripts/boxer/imgs/이삿찜 데이터`)는 개선 전/후 모델 출력 비교일 뿐 | CSV 컬럼 구조 |
+| 4 | 래퍼 3D conf threshold **0.2** ≠ 공식 기본 **0.5** | `ai/pipeline/4_boxer.py:61` vs `third_party/boxer/run_boxer.py:101` |
+| 5 | BoxerNet `prob = 1/(1+σ²)` (aleatoric 불확실성) — hard cut 외 미활용 | `third_party/boxer/boxernet/boxernet.py:199` |
 | 6 | BoxerNet은 **yaw-only OBB**(중력 정렬 전제) → 카메라 pitch/roll 오차 = 높이↔footprint 누설 | `boxernet.py:189`, GeoCalib 기본 off |
 | 7 | depth를 bilinear로 960²에 리사이즈 후 sdp 생성 → 경계 혼합값(flying points) 유입 | `4_boxer.py:294,359` |
 | 8 | DA2 폴백 depth는 `max→10m` 정규화라 metric 의미 없음 | `3_depth_estimation.py:105` |
@@ -24,7 +24,7 @@
 
 ### P0. GT 평가셋 + 지표 고정 — 모든 후속 판단의 전제
 - **무엇**: 실측 GT 20~50 객체 구축. ① 표준 치수 품목 우선(세탁기·냉장고·매트리스 — 모델명으로 spec 확정) ② 자체 줄자 실측 ③ 이사 실측 DB.
-- **어떻게**: `scripts/validate_accuracy.py --manifest` 가 GT 비교·**scale-bias 진단**(geomean(pred/gt))을 이미 지원 — manifest에 `objects`만 채우면 즉시 가동.
+- **어떻게**: `scripts/boxer/validate_accuracy.py --manifest` 가 GT 비교·**scale-bias 진단**(geomean(pred/gt))을 이미 지원 — manifest에 `objects`만 채우면 즉시 가동.
 - **지표**: per-axis MAE%, volume MAPE, 견적 총부피 오차(사업 지표), (proxy) **raw 보정률**(sanitizer off로 측정 — Goodhart 주의).
 - **판정 규칙**: bias≈1 → 잔여 오차는 per-object 기하(P1/P2/P6 경로) / bias≠1 일관 → depth·focal 스케일 문제(P5 경로).
 
@@ -43,7 +43,7 @@
 - **왜**: 진단 #6 — 기울어진 사진에서 수직축 누설은 구조적 오차라 sanitizer로 못 잡는다. 기존 실증은 수평 사진 2장뿐(opt.md A-3 "미완").
 
 ### P4. 검출 업그레이드 A/B
-- **OWLv2 base→large-patch14-ensemble**: bb2d는 BoxerNet의 쿼리 입력(`boxernet.py:706`) → 박스 품질이 3D 입력 품질. A/B는 `scripts/eval_ab.py` 스냅샷 교체로 수행(구 `compare_detectors.py`는 2026-06-11 제거, git 히스토리 참조).
+- **OWLv2 base→large-patch14-ensemble**: bb2d는 BoxerNet의 쿼리 입력(`boxernet.py:706`) → 박스 품질이 3D 입력 품질. A/B는 `scripts/boxer/eval_ab.py` 스냅샷 교체로 수행(구 `compare_detectors.py`는 2026-06-11 제거, git 히스토리 참조).
 - **class-aware NMS + 클래스별 threshold**: 최다 보정 클래스(cushion 9·lamp 7·pillow 4)가 과탐·중복 출처와 겹침. 현재 class-agnostic IoU 0.5 단일값(`2_owlv2_2d_detection.py:41`).
 
 ### P5. depth 백엔드 A/B — P0에서 bias≠1로 판정될 때

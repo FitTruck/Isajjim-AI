@@ -7,8 +7,8 @@
 ## 사진에서 차량 추천까지
 
 1. 앱이 선택된 사진을 업로드하고 견적 ID를 발급받는다. AI 서버는 견적당 원본과 사본을 구분하고 사진마다 같은 질문을 적용한다. 사본은 응답을 재사용한다. 확대 분석은 하지 않는다.
-2. [B 질문](../../ai/pipeline/gemini_pipeline.py)은 사진의 배치와 세부 유형을 우선한다. 판단하기 어려운 변만 일반 규격으로 보완하고, 추정 근거가 없는 변은 `null`로 둔다. 치수 자체에 여유율을 추가하지 않는다. 관측한 실물 수만큼 개별 좌표를 받는다.
-3. [검증기](../../ai/pipeline/gemini_schema.py)가 품목, 좌표, 치수를 확인한다. 같은 견적의 사진을 연결해 물건 ID와 사진별 관측을 보존한다. 한 실물의 치수나 수량은 한 번만 사용한다. 같은 품목이 다른 위치에 여러 개 있으면 각각 계산한다.
+2. [B 질문](../../gemini/pipeline.py)은 사진의 배치와 세부 유형을 우선한다. 판단하기 어려운 변만 일반 규격으로 보완하고, 추정 근거가 없는 변은 `null`로 둔다. 치수 자체에 여유율을 추가하지 않는다. 관측한 실물 수만큼 개별 좌표를 받는다.
+3. [검증기](../../gemini/schema.py)가 품목, 좌표, 치수를 확인한다. 같은 견적의 사진을 연결해 물건 ID와 사진별 관측을 보존한다. 한 실물의 치수나 수량은 한 번만 사용한다. 같은 품목이 다른 위치에 여러 개 있으면 각각 계산한다.
 4. 백엔드는 결과를 저장하고 완료 이벤트를 보낸다. 앱은 견적 ID, 사진 수와 ID, 완료 상태를 다시 조회해 확인한다. 선택적 SSE `progress` 이벤트와 상태 조회의 `progress` 필드는 `{"completed":3,"total":10}` 형식이다. 이 이벤트가 없는 기존 서버에서는 건수를 추측하지 않고 분석 중으로 표시한다.
 5. 이사찜 앱은 선택한 박스의 내경으로 포장하고 외경과 별도 운반 치수로 차량을 배치한다. 박스 변경은 기존 관측을 다시 사용한다. 크기를 확인하지 못한 물건이나 미배치가 있으면 저장을 보류한다. 잔짐 분량의 입력이 없는 경우 박스 필요량은 미산정이다.
 
@@ -34,7 +34,7 @@
 ```sh
 python3.11 -m venv .venv-gemini
 .venv-gemini/bin/python -m pip install -r requirements-gemini.txt
-.venv-gemini/bin/python -m scripts.check_gemini --replay tests/fixtures/gemini-room.json
+.venv-gemini/bin/python -m scripts.gemini.check_gemini --replay tests/gemini/fixtures/gemini-room.json
 ```
 
 `--replay`는 파일의 `size`(원본 폭, 높이)와 `response`(generateContent 응답)로 콜백 JSON을 만든다. 네트워크와 키가 필요 없다. 예시는 [Apple ARKitScenes](https://github.com/apple-aiml-research/ARKitScenes) 공개 거실 사진 A10의 Flash-Lite 응답에서 결과 텍스트와 완료 상태만 남겼다. 물체 11개는 한 번의 모델 출력이며 정답 수량이 아니다.
@@ -42,7 +42,7 @@ python3.11 -m venv .venv-gemini
 여러 장의 앱 응답은 아래처럼 재생한다. `photos/01.png`와 `rooms/01.json`부터 순서대로 짝지어 읽는다. 각 JSON은 한 장의 `{"objects":[...]}` 응답이다. 앱에서 완료 후 복사한 JSON을 완료 응답으로 감싸므로 API의 실제 완료 상태는 확인할 수 없다. `--repeat-first`는 첫 사진을 맨 뒤에 복사해 사진별 관측과 실물 ID를 검증한다. 출력은 로컬 콜백 파일이다.
 
 ```sh
-.venv/bin/python -m scripts.replay_gemini_rooms --input rooms --images photos --output callback.json --repeat-first
+.venv/bin/python -m scripts.gemini.replay_gemini_rooms --input rooms --images photos --output callback.json --repeat-first
 ```
 
 ## 2. 허가된 사진 한 장으로 확인하기
@@ -53,7 +53,7 @@ python3.11 -m venv .venv-gemini
 
 ```sh
 PIPELINE_MODE=gemini GEMINI_ALLOW_REQUESTS=true GEMINI_MODEL=gemini-4-hydrogen \
-  .venv-gemini/bin/python -m scripts.check_gemini --live /path/to/approved-photo.jpg
+  .venv-gemini/bin/python -m scripts.gemini.check_gemini --live /path/to/approved-photo.jpg
 ```
 
 ## 3. 서버 환경
@@ -108,7 +108,7 @@ docker run --rm -p 127.0.0.1:8000:8000 \
 - 전용 이미지는 JPEG, PNG, WebP, GIF, AVIF, HEIC·HEIF를 지원한다. 서버는 최대 20MiB, 2,500만 픽셀까지 받는다. 여러 프레임이 있으면 첫 장을 쓴다. HEIC·HEIF에는 전용 설치에 포함된 `pillow-heif`가 필요하다. 방향을 바로잡고 긴 변을 최대 1,536픽셀로 조절한 JPEG만 전송한다. 원본 URL, EXIF, 견적 ID를 보내지 않는다.
 - 같은 견적의 중복 프레임은 한 번 분석한다. 서로 다른 위치의 동일 품목은 개별 객체로 보존한다. 기존 사진 간 연결 로직이 실물 ID를 지정한다.
 - Gemini의 0~1,000 좌표를 보정된 원본 픽셀 좌표로 환산하고 cm를 mm로 변환한다. `MEASURED`는 기존 콜백에서 세 변이 있다는 뜻이다. 사진 기반 값은 추정치다. 한 축이라도 없거나 품목별 허용 범위를 크게 벗어나면 `UNMEASURED`로 보낸다.
-- 고정된 [지원 품목](../../ai/pipeline/lvisplus_classes.csv)만 처리한다. 의류 전용 분량 모델은 이 모드에서 실행되지 않는다.
+- 고정된 [지원 품목](../../common/lvisplus_classes.csv)만 처리한다. 의류 전용 분량 모델은 이 모드에서 실행되지 않는다.
 - 사진에서 건물에 고정된 설비와 이동식 가구·가전을 구별하도록 요청한다. 선반과 히터는 설치 형태를 보고 판단한다. 모델이 세면대 등 고정 설비를 반환해도 관측은 유지하며, 견적 서버에서 해당 품목의 초기 수량을 0으로 둔다. 실제로 옮길 때는 앱에서 수량을 늘릴 수 있다.
 - `429`는 사용량 제한을, `503`은 일시적인 서비스 상태를 확인한다. [Google 문제 해결 가이드](https://aistudio.google.com/docs/troubleshooting)를 참고한다.
 
@@ -121,7 +121,7 @@ docker run --rm -p 127.0.0.1:8000:8000 \
 증빙용 테스트는 외부 모델 요청을 가로채 저장 응답을 주입한다. 원본 10장과 사본 1장에 대해 모델 요청 10회, 이미지 결과 11개, 로컬 HTTP 콜백 1회를 검사한다. 모델 정확도와 실제 백엔드 저장은 별도 검증 대상이다.
 
 ```sh
-PIPELINE_MODE=gemini .venv/bin/python -m pytest tests/test_gemini_*.py tests/test_callback.py
+PIPELINE_MODE=gemini .venv/bin/python -m pytest tests/gemini tests/api/test_callback.py
 ```
 
 ## 5. 공개 사진 연동 확인 기록

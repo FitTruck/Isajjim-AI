@@ -8,14 +8,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 
-# Make `ai` importable when running from repo root or `uvicorn api:app`.
+# Make the sibling packages importable when running from repo root or `uvicorn api:app`.
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from api.config import CALLBACK_TIMEOUT_SECONDS, CALLBACK_URL_TEMPLATE, X_INTERNAL_TOKEN, validate_gemini_access
-from ai.config import Config
-from ai.gpu import initialize_gpu_pool, shutdown_gpu_pool
+from common.config import Config
+from common.gpu_pool_manager import initialize_gpu_pool, shutdown_gpu_pool
 from api.routes import furniture_router, health_router
 
 logging.basicConfig(
@@ -65,7 +65,7 @@ async def lifespan(app: FastAPI):
     logger.info("=" * 64)
 
     try:
-        from ai.pipeline import create_pipeline
+        from api.pipelines import create_pipeline
 
         devices = Config.get_available_devices() or ["cpu"]
         logger.info("Initializing pipeline slots: %s", devices)

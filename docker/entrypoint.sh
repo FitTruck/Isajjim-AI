@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-export BOXER_REPO_PATH="${BOXER_REPO_PATH:-/app/boxer}"
+export BOXER_REPO_PATH="${BOXER_REPO_PATH:-/app/third_party/boxer}"
 export REQUIRE_BOXER_CHECKPOINT="${REQUIRE_BOXER_CHECKPOINT:-true}"
 
 if [ -n "${HF_TOKEN:-}" ] && [ -z "${HUGGING_FACE_HUB_TOKEN:-}" ]; then
@@ -19,7 +19,7 @@ fi
 if [ "$mode" != "gemini" ] && [ "$REQUIRE_BOXER_CHECKPOINT" = "true" ]; then
   if [ ! -d "$BOXER_REPO_PATH" ]; then
     echo "BOXER_REPO_PATH does not exist: $BOXER_REPO_PATH" >&2
-    echo "Mount the Boxer repo, for example: -v /opt/boxer/boxer:/app/boxer:ro" >&2
+    echo "Mount the Boxer repo, for example: -v /opt/boxer:/app/third_party/boxer:ro" >&2
     exit 1
   fi
 

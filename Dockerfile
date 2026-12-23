@@ -27,13 +27,14 @@ CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "
 
 FROM runtime AS gemini
 ENV PIPELINE_MODE=gemini
-COPY ai/ ./ai/
+COPY common/ ./common/
+COPY gemini/ ./gemini/
 COPY api/ ./api/
-RUN python -c "from api import app; from ai.pipeline import GeminiPipeline"
+RUN python -c "from api import app; from gemini.pipeline import GeminiPipeline"
 
 # Keep Boxer as the default target for the existing deployment.
 FROM runtime AS boxer
-ENV BOXER_REPO_PATH=/app/boxer
+ENV BOXER_REPO_PATH=/app/third_party/boxer
 COPY requirements-core.txt .
 
 ARG TORCH_VERSION=2.6.0
@@ -47,5 +48,6 @@ RUN python -m pip install \
     && python -m pip install -r requirements-core.txt \
     && python -c "import cv2; from transformers import DepthProForDepthEstimation, DepthProImageProcessorFast, Owlv2ForObjectDetection, Owlv2Processor"
 
-COPY ai/ ./ai/
+COPY common/ ./common/
+COPY boxer/ ./boxer/
 COPY api/ ./api/

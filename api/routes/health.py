@@ -3,7 +3,7 @@
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from ai.gpu import get_gpu_pool
+from common.gpu_pool_manager import get_gpu_pool
 
 router = APIRouter()
 

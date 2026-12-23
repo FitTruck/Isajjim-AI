@@ -16,25 +16,25 @@ export WORK="$(mktemp -d)"
 export PYTHONPATH="$PWD:$ORIGINAL/dan5:$ORIGINAL"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 PY="$PWD/.venv/bin/python"
-"$PY" scripts/eval_clothing_packing.py --data-dir "$ORIGINAL/dan5" \
+"$PY" scripts/boxer/eval_clothing_packing.py --data-dir "$ORIGINAL/dan5" \
   --study-dir ../Isajjim-Photos/one-shot/packing-study \
   --upper-csv "$WORK/first.csv" > "$WORK/first-metrics.json"
 ```
 
-[기존 실험 재현](../../scripts/eval_clothing_packing.py)은 원래 시험 자료의 59쌍을 파일 순서대로 앞 29쌍과 뒤 30쌍으로 분리한다. 앞쪽만 여분을 고르는 데 쓴다. 우체국 5호의 분량 환산 계수는 기존 학습 295묶음으로 구한 값과 일치해야 한다. 합성 정답은 단프라 54 × 39 × 34cm, 우체국 47 × 37 × 33cm에 두 묶음을 함께 접어 넣은 개수다. 두 내경은 실험 가정이다.
+[기존 실험 재현](../../scripts/boxer/eval_clothing_packing.py)은 원래 시험 자료의 59쌍을 파일 순서대로 앞 29쌍과 뒤 30쌍으로 분리한다. 앞쪽만 여분을 고르는 데 쓴다. 우체국 5호의 분량 환산 계수는 기존 학습 295묶음으로 구한 값과 일치해야 한다. 합성 정답은 단프라 54 × 39 × 34cm, 우체국 47 × 37 × 33cm에 두 묶음을 함께 접어 넣은 개수다. 두 내경은 실험 가정이다.
 
 ## 새 집에서 검증
 
-[추가 시험](../../scripts/eval_clothing_holdout.py)은 이전 0–471번에 포함되지 않은 590–825번을 사용한다. 각 2–60벌을 4회씩 생성해 236묶음이다. NumPy `default_rng(20261221)`로 섞어 118쌍을 만든다. 렌더러는 별도 환경에서 사용한다.
+[추가 시험](../../scripts/boxer/eval_clothing_holdout.py)은 이전 0–471번에 포함되지 않은 590–825번을 사용한다. 각 2–60벌을 4회씩 생성해 236묶음이다. NumPy `default_rng(20261221)`로 섞어 118쌍을 만든다. 렌더러는 별도 환경에서 사용한다.
 
 ```sh
-"$PY" scripts/eval_clothing_holdout.py generate --work "$WORK"
+"$PY" scripts/boxer/eval_clothing_holdout.py generate --work "$WORK"
 uv venv --python 3.11 "$WORK/.render"
 uv pip install --python "$WORK/.render/bin/python" bpy==4.5.18 numpy==1.26.4 scipy==1.17.1
 (cd "$WORK" && "$WORK/.render/bin/python" "$ORIGINAL/render_all.py")
-"$PY" scripts/eval_clothing_holdout.py predict --work "$WORK" \
+"$PY" scripts/boxer/eval_clothing_holdout.py predict --work "$WORK" \
   --data-dir "$ORIGINAL/dan5" --device mps
-"$PY" scripts/eval_clothing_holdout.py export --work "$WORK" \
+"$PY" scripts/boxer/eval_clothing_holdout.py export --work "$WORK" \
   --source "$WORK/first.csv" --dest "$WORK/forward.csv"
 ```
 
@@ -44,7 +44,7 @@ CPU를 사용하려면 `--device cpu`로 바꾼다. 예측 전 4장의 원본으
 
 ```sh
 (cd ../Isajjim-Frontend && npm run study:packing -- "$WORK/view" "$WORK/first.csv" "$WORK/forward.csv")
-"$PY" -m pytest -q tests/test_packing_study.py
+"$PY" -m pytest -q tests/boxer/test_packing_study.py
 ```
 
 `$WORK/view/index.html`을 브라우저에서 연다. 집별 부족 판정과 미측정 집 수를 함께 본다. 보정에 없는 구도나 소재에 대한 일반화는 별도 실측이 필요하다.
@@ -55,11 +55,11 @@ CPU를 사용하려면 `--device cpu`로 바꾼다. 예측 전 4장의 원본으
 
 ```sh
 mkdir "$WORK/confirm"
-"$PY" scripts/eval_clothing_holdout.py generate --cohort confirm --work "$WORK/confirm"
+"$PY" scripts/boxer/eval_clothing_holdout.py generate --cohort confirm --work "$WORK/confirm"
 (cd "$WORK/confirm" && "$WORK/.render/bin/python" "$ORIGINAL/render_all.py")
-"$PY" scripts/eval_clothing_holdout.py predict --cohort confirm --work "$WORK/confirm" \
+"$PY" scripts/boxer/eval_clothing_holdout.py predict --cohort confirm --work "$WORK/confirm" \
   --data-dir "$ORIGINAL/dan5" --device mps
-"$PY" scripts/eval_clothing_holdout.py export --cohort confirm --work "$WORK/confirm" \
+"$PY" scripts/boxer/eval_clothing_holdout.py export --cohort confirm --work "$WORK/confirm" \
   --source "$WORK/first.csv" --dest "$WORK/confirm.csv"
 (cd ../Isajjim-Frontend && npm run study:packing -- "$WORK/view" \
   "$WORK/first.csv" "$WORK/forward.csv" "$WORK/confirm.csv")

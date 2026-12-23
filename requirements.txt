@@ -10,8 +10,8 @@ httpx>=0.27.0                 # FastAPI ASGI tests
 
 # ---- Optional: research tooling (opt-in, NOT required by the server) ----
 # The default OWLv2 -> DepthPro -> BoxerNet path does not need this. It is
-# lazy-imported and used only by scripts/validate_accuracy.py --geocalib.
+# lazy-imported and used only by scripts/boxer/validate_accuracy.py --geocalib.
 #
-# GeoCalib gravity/focal  (ai/pipeline/gravity_estimation.py):
+# GeoCalib gravity/focal  (boxer/gravity_estimation.py):
 #   per-image camera gravity + focal for tilted monocular shots
 #     pip install "git+https://github.com/cvg/GeoCalib.git"   # pulls kornia, matplotlib

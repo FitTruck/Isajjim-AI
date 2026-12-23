@@ -1,7 +1,7 @@
 # 실험 노트: 2D 검출기(OWLv2 vs SAM3) & 단일 이미지 3D 기하
 
 > 브랜치 `experiment/owlv2-vs-sam3`. 로컬 검증 환경: Apple M4 / MPS, transformers 5.9,
-> torch 2.12. 테스트 이미지 2장(거실 사진 `ai/imgs/img.png` 5701×3801, `img_1.png` 720×480).
+> torch 2.12. 테스트 이미지 2장(거실 사진 `scripts/boxer/imgs/img.png` 5701×3801, `img_1.png` 720×480).
 > 파이프라인: OWLv2(또는 SAM3) → Depth Pro → BoxerNet 3D OBB.
 
 ## 동기
@@ -64,7 +64,7 @@ callback 치수(WxDxH)가 비현실적으로 나오는 문제. "검출기(OWLv2)
 
 ```bash
 # 검출기 단계별 진단 + 오차 출처 분리
-python scripts/validate_accuracy.py --manifest scripts/local_test_manifest.json [--geocalib]
+python scripts/boxer/validate_accuracy.py --manifest scripts/boxer/local_test_manifest.json [--geocalib]
 # OWLv2 vs SAM3 head-to-head (동일 depth+BoxerNet)
-python scripts/compare_detectors.py --manifest scripts/local_test_manifest.json
+python scripts/compare_detectors.py --manifest scripts/boxer/local_test_manifest.json
 ```

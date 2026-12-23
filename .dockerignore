@@ -4,11 +4,12 @@
 !requirements-runtime.txt
 !requirements-gemini.txt
 !docker/entrypoint.sh
-!ai/
+!boxer/
+!common/
+!gemini/
 !api/
 !LICENSE
 
-ai/imgs/
 **/__pycache__/
 **/*.py[cod]
 **/.DS_Store

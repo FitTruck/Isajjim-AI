@@ -7,10 +7,11 @@ from typing import List, Tuple
 
 import aiohttp
 
-from ai.gpu import GPUPoolManager
-from ai.pipeline import ImageFetcher, PipelineResult
-from ai.pipeline.frame_copies import Frame, scale_pixels
-from ai.pipeline.observations import extract_features, link_views
+from common.base import PipelineResult
+from common.frame_copies import Frame, scale_pixels
+from common.gpu_pool_manager import GPUPoolManager
+from common.image_fetch import ImageFetcher
+from common.observations import extract_features, link_views
 
 logger = logging.getLogger(__name__)
 

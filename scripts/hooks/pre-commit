@@ -2,7 +2,7 @@
 # Pre-commit hook: keep docs/boxer/tdd.md in sync with code changes.
 #
 # Flow:
-#   1. If no staged .py file under ai/ or api/, exit 0 (nothing to do).
+#   1. If no staged .py file under boxer/, common/ or api/, exit 0 (nothing to do).
 #   2. Otherwise, invoke `claude -p` non-interactively. Claude reads the staged
 #      diff + current docs/boxer/tdd.md, edits the doc if anything is stale, and
 #      prints either "NO_UPDATE_NEEDED" or "UPDATED".
@@ -34,7 +34,7 @@ while IFS= read -r _line; do
     [[ -n "$_line" ]] && STAGED_CODE+=("$_line")
 done < <(
     git diff --cached --name-only --diff-filter=ACMR \
-        | grep -E '^(ai|api)/.*\.py$' || true
+        | grep -E '^(boxer|common|api)/.*\.py$' || true
 )
 
 if [[ ${#STAGED_CODE[@]} -eq 0 ]]; then
@@ -64,7 +64,7 @@ fi
 PROMPT=$(cat <<EOF
 You are a documentation maintainer for the Isajjim-AI repo.
 
-The following Python files in ai/ or api/ are about to be committed:
+The following Python files in boxer/, common/ or api/ are about to be committed:
 $(printf -- '- %s\n' "${STAGED_CODE[@]}")
 
 Staged unified diff (from \`git diff --cached\`):

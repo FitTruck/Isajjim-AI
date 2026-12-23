@@ -10,14 +10,14 @@ from typing import List, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
-from ai.config import Config
-from ai.gpu import get_gpu_pool
-from ai.pipeline import ImagePipeline
-from ai.pipeline.image_fetch import allowed_gemini_source
 from api import config
 from api.models import AnalyzeFurnitureRequest
 from api.services import send_callback
 from api.services.analysis import analyze_images
+from common.base import ImagePipeline
+from common.config import Config
+from common.gpu_pool_manager import get_gpu_pool
+from common.image_fetch import allowed_gemini_source
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

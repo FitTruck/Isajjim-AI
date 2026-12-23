@@ -22,7 +22,7 @@ env/
 .idea/
 
 # Model checkpoints / external repos
-/boxer/
+/third_party/
 checkpoints/
 *.pt
 *.pth
@@ -36,4 +36,4 @@ checkpoints/
 outputs/
 *.log
 
-scripts/.eval_cache/
+scripts/boxer/.eval_cache/
