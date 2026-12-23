@@ -94,7 +94,7 @@ async def server(monkeypatch):
         transport=httpx.ASGITransport(app=app), base_url="http://testserver",
         headers={"X-Internal-Token": TOKEN},
     ) as client:
-        with patch.object(GeminiPipeline, "generate") as generate, \
+        with patch.object(GeminiPipeline, "_post") as generate, \
                 patch.object(furniture, "send_callback", AsyncMock()) as callback:
             yield client, generate, callback
 

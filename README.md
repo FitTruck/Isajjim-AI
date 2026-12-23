@@ -40,7 +40,7 @@ flowchart LR
 
 사진의 긴 변을 1,536픽셀 이하로 줄인 JPEG만 전송한다. 원본 URL, EXIF, 견적 ID는 보내지 않는다. 응답은 [스키마 검증](gemini/schema.py)을 통과해야 결과로 쓴다.
 
-[전용 Compose](compose.hydrogen.yaml)는 `gemini-4-hydrogen`을 먼저 호출한다. 시간 초과, 429, 5xx 같은 장애가 나면 그 사진만 `gemini-3.1-flash-lite`로 다시 시도한다. 다른 제공자의 세 번째 모델도 설정할 수 있으며 기본은 꺼져 있다. 자세한 조건은 [Gemini 안내](docs/gemini/guide.md)에 있다.
+[전용 Compose](compose.hydrogen.yaml)는 `gemini-4-hydrogen`을 먼저 호출한다. 시간 초과, 429, 5xx 같은 장애가 나거나 응답이 잘리거나 형식에 맞지 않으면 그 사진만 `gemini-3.1-flash-lite`로 다시 시도한다. 다른 제공자의 세 번째 모델도 설정할 수 있으며 기본은 꺼져 있다. 자세한 조건은 [Gemini 안내](docs/gemini/guide.md)에 있다.
 
 ### Boxer 모드
 
@@ -233,7 +233,7 @@ Boxer 모드는 들어오는 요청의 토큰을 검사하지 않는다. 외부�
 | `GEMINI_ALLOW_REQUESTS` | `false` | `true`여야 서버가 시작됨 |
 | `GEMINI_IMAGE_HOSTS` | 없음(필수) | 허용할 사진 서버 호스트. 쉼표로 구분, HTTPS만 허용 |
 | `GEMINI_MODEL` | `gemini-4-hydrogen` | 첫 번째 모델. 전용 Compose에서는 고정 |
-| `GEMINI_FALLBACK_MODEL` | 꺼짐. 전용 Compose는 `gemini-3.1-flash-lite` | 장애 시 사용할 모델 |
+| `GEMINI_FALLBACK_MODEL` | 꺼짐. 전용 Compose는 `gemini-3.1-flash-lite` | 장애가 나거나 응답을 쓸 수 없을 때 사용할 모델 |
 | `GEMINI_CONCURRENCY` | `2` | 동시 분석 수(1~8) |
 
 세 번째 모델용 `VISION_FALLBACK_*`은 [Gemini 안내](docs/gemini/guide.md#3-서버-환경)를 참고한다.

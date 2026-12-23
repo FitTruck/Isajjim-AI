@@ -11,9 +11,22 @@ from common.dimension_bounds import severe_dimension_outlier
 from common.distinct_cargo import distinct_cargo
 
 _VOCABULARY = Path(__file__).resolve().parents[1] / "common" / "lvisplus_classes.csv"
-_LABELS = _VOCABULARY.read_text(encoding="utf-8").splitlines()
+# Two names for one object would count it twice, so the model may only use the
+# canonical one. Answers saved before this rule still parse.
+_ALIASES = {"tv": "television_set"}
+_LABELS = [label for label in _VOCABULARY.read_text(encoding="utf-8").splitlines() if label not in _ALIASES]
+# Every other reason besides STOP is treated as a refusal, including new ones.
+_UNFINISHED = {"MAX_TOKENS", "MALFORMED_RESPONSE"}
 _Coord = Annotated[int, Field(ge=0, le=1000)]
 _Cm = Annotated[float, Field(ge=0.1, le=1000)]
+
+
+class InvalidResponse(ValueError):
+    """The model answered, but not with a usable list. Another model may do better."""
+
+
+class BlockedResponse(ValueError):
+    """The provider refused this photo. Don't send it anywhere else."""
 
 
 class _Detection(BaseModel):
@@ -29,6 +42,7 @@ class _Detection(BaseModel):
     @field_validator("label")
     @classmethod
     def supported_label(cls, label: str) -> str:
+        label = _ALIASES.get(label, label)
         if label not in _LABELS:
             raise ValueError("Unsupported furniture label")
         return label
@@ -75,10 +89,12 @@ def parse_response(data: dict, size: tuple[int, int], image_id: int | None) -> l
     """Only an explicit, complete objects array can describe an empty room."""
     try:
         if data.get("promptFeedback", {}).get("blockReason"):
-            raise ValueError("Blocked generation")
+            raise BlockedResponse("Blocked generation")
         candidate, = data["candidates"]
-        if candidate["finishReason"] != "STOP":
+        if candidate["finishReason"] in _UNFINISHED:
             raise ValueError("Incomplete generation")
+        if candidate["finishReason"] != "STOP":
+            raise BlockedResponse("Stopped generation")
         parts = candidate["content"]["parts"]
         if any(not isinstance(part.get("thought", False), bool) for part in parts):
             raise ValueError("Malformed response part")
@@ -87,10 +103,14 @@ def parse_response(data: dict, size: tuple[int, int], image_id: int | None) -> l
         detections = {}
         for item in room.objects:
             key = (item.label, tuple(item.box_2d))
-            if key in detections and detections[key] != item:
+            seen = detections.setdefault(key, item)
+            if seen.model_copy(update={"confidence": item.confidence}) != item:
                 raise ValueError("Conflicting observations for the same box")
-            detections[key] = item
+            if item.confidence > seen.confidence:
+                detections[key] = item
         return distinct_cargo([item.to_object(size, image_id) for item in detections.values()])
-    except (AttributeError, KeyError, TypeError, ValueError):
+    except BlockedResponse:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         # Validation errors may contain model output. Don't let them reach callback logs.
-        raise ValueError("Invalid Gemini furniture response") from None
+        raise InvalidResponse("Invalid Gemini furniture response") from None

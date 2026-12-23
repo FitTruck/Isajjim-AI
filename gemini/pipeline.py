@@ -8,14 +8,14 @@ import os
 import re
 import socket
 from dataclasses import dataclass, field
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPException, HTTPSConnection, IncompleteRead
 from time import monotonic
 
 from PIL import Image
 
-from common.base import ImagePipeline, PipelineResult
+from common.base import DetectedObject, ImagePipeline, PipelineResult
 from common.config import Config
-from gemini.schema import ROOM_SCHEMA, parse_response, unique_keys
+from gemini.schema import ROOM_SCHEMA, InvalidResponse, parse_response, unique_keys
 
 logger = logging.getLogger(__name__)
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
@@ -116,7 +116,7 @@ def _as_candidate(data: dict) -> dict:
         if choice["finish_reason"] != "stop" or message.get("refusal") or not isinstance(answer, str):
             raise ValueError("Incomplete backup response")
     except (KeyError, TypeError, ValueError, AttributeError):
-        raise ValueError("Invalid backup response") from None
+        raise InvalidResponse("Invalid backup response") from None
     candidate = {"finishReason": "STOP", "content": {"parts": [{"text": answer}]}}
     usage = data.get("usage")
     if not isinstance(usage, dict):
@@ -186,13 +186,16 @@ class GeminiPipeline(ImagePipeline):
                 raise GeminiStatusError(response.status)
             raw = response.read(_MAX_RESPONSE + 1)
             if len(raw) > _MAX_RESPONSE:
-                raise ValueError("Oversized model response")
-            data = json.loads(raw, object_pairs_hook=unique_keys)
+                raise InvalidResponse("Oversized model response")
+            try:
+                data = json.loads(raw, object_pairs_hook=unique_keys)
+            except (ValueError, RecursionError):
+                raise InvalidResponse("Malformed model response") from None
             return _as_candidate(data) if backup else data
         finally:
             conn.close()
 
-    def generate(self, image: Image.Image, image_id: int | None = None) -> dict:
+    def detect(self, image: Image.Image, image_id: int | None = None) -> list[DetectedObject]:
         encoded = _pixels(image)
         models = self._models + ((self._backup.model,) if self._backup else ())
         deadline = monotonic() + 90
@@ -202,19 +205,19 @@ class GeminiPipeline(ImagePipeline):
                 raise TimeoutError
             try:
                 data = self._post(model, encoded, remaining / (len(models) - index))
+                _log_usage(model, image_id, data)
+                # An empty room is a valid answer. A refusal raises BlockedResponse, which
+                # is never retried, so the photo isn't sent to another model.
+                return parse_response(data, image.size, image_id)
             except GeminiStatusError as exc:
                 if exc.status not in _UNAVAILABLE or index + 1 == len(models):
                     raise
                 reason = str(exc.status)
-            except (TimeoutError, ConnectionError, socket.gaierror) as exc:
+            except (TimeoutError, ConnectionError, socket.gaierror, IncompleteRead, InvalidResponse) as exc:
                 if (index + 1 == len(models)
                         or isinstance(exc, socket.gaierror) and exc.errno != socket.EAI_AGAIN):
                     raise
                 reason = type(exc).__name__
-            else:
-                # A valid empty room, safety block or incomplete answer never triggers a new upload.
-                _log_usage(model, image_id, data)
-                return data
             logger.warning("img_id=%s model=%s status=%s next_model=%s",
                            image_id, model, reason, models[index + 1])
         raise RuntimeError("No vision model configured")
@@ -226,9 +229,7 @@ class GeminiPipeline(ImagePipeline):
         image_url: str | None = None,
     ) -> PipelineResult:
         try:
-            response = self.generate(image, image_id)
-            objects = parse_response(response, image.size, image_id)
-            return PipelineResult(image_id, image_url, objects)
+            return PipelineResult(image_id, image_url, self.detect(image, image_id))
         except GeminiStatusError as exc:
             error = f"Gemini HTTP {exc.status}"
         except (HTTPException, OSError, ValueError, RecursionError) as exc:

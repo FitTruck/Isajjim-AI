@@ -11,7 +11,7 @@ from PIL import Image
 from common.base import ImagePipeline
 from common.config import Config
 from gemini.pipeline import GeminiPipeline
-from gemini.schema import parse_response
+from gemini.schema import ROOM_SCHEMA, parse_response
 
 ITEM = {
     "label": "dining_table",
@@ -176,6 +176,20 @@ def test_same_object_same_location_counts_once_and_conflicts_fail():
     assert len(parse_response(envelope(ITEM, ITEM), (1024, 768), 5)) == 1
     with pytest.raises(ValueError):
         parse_response(envelope(ITEM, dict(ITEM, width_cm=160)), (1024, 768), 5)
+
+
+def test_repeated_object_with_another_confidence_counts_once():
+    for scores in ((0.92, 0.9), (0.9, 0.92)):
+        obj, = parse_response(envelope(*(dict(ITEM, confidence=c) for c in scores)), (1024, 768), 5)
+        assert obj.confidence == 0.92 and obj.measured
+
+
+def test_both_tv_names_become_one_label():
+    tv = dict(ITEM, label="tv", width_cm=145, depth_cm=6, height_cm=83)
+    obj, = parse_response(envelope(tv, dict(tv, label="television_set")), (1024, 768), 5)
+    assert obj.label == "television set" and obj.width_mm == 1450
+    labels = ROOM_SCHEMA["$defs"]["_Detection"]["properties"]["label"]["enum"]
+    assert "television_set" in labels and "tv" not in labels
 
 
 def test_physical_extremes_are_unmeasured_and_large_sectionals_remain_measured():
