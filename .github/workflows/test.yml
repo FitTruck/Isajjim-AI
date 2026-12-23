@@ -1,0 +1,37 @@
+name: 단위 테스트
+
+# 모델 가중치와 API 키 없이 CPU에서 도는 테스트를 E2E와 동시에 실행한다.
+# 결과는 PR에 표시만 하고 머지를 막지 않는다.
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+concurrency:
+  group: test-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: 의존성 설치 (PyTorch는 배포 이미지와 같은 버전의 CPU판)
+        run: |
+          version() { sed -n "s/^ARG $1=//p" Dockerfile; }
+          pip install -q uv
+          uv pip install --system --torch-backend cpu -r requirements.txt \
+            "torch==$(version TORCH_VERSION)" "torchvision==$(version TORCHVISION_VERSION)"
+      - name: 테스트
+        run: python -m pytest -q
