@@ -13,6 +13,9 @@ from common.config import Config
 
 logger = logging.getLogger(__name__)
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
+# One bad photo fails the whole estimate, so ride out short storage outages.
+_RETRY_DELAYS = (1, 2)  # seconds before the second and third download
+_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _GEMINI_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "AVIF")
 
 if Config.PIPELINE_MODE == "gemini":
@@ -24,6 +27,24 @@ if Config.PIPELINE_MODE == "gemini":
     else:
         register_heif_opener()
         _GEMINI_FORMATS += ("HEIF",)
+
+
+class _TemporaryStatus(Exception):
+    """The photo server may answer the same request correctly in a moment."""
+
+
+def _reason(exc: Exception) -> str:
+    """Name the failure without logging the photo host or URL."""
+    return str(exc) if isinstance(exc, _TemporaryStatus) else type(exc).__name__
+
+
+def _is_temporary(exc: Exception) -> bool:
+    # A rejected certificate is also a connection error, but it stays rejected.
+    if isinstance(exc, (aiohttp.ClientSSLError, aiohttp.ClientConnectorCertificateError)):
+        return False
+    return isinstance(exc, (
+        _TemporaryStatus, asyncio.TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError,
+    ))
 
 
 def allowed_gemini_source(url: str) -> bool:
@@ -56,21 +77,34 @@ class ImageFetcher:
 
         try:
             if self.session is not None:
-                data = await self._download(self.session, url)
+                data = await self._download_with_retry(self.session, url)
             else:
                 async with aiohttp.ClientSession() as session:
-                    data = await self._download(session, url)
+                    data = await self._download_with_retry(session, url)
             if data is None:
                 return None
             return await asyncio.to_thread(self._decode, io.BytesIO(data))
         except Exception as e:
-            logger.warning("Image download or decoding failed: %s", type(e).__name__)
+            logger.warning("Image download or decoding failed: %s", _reason(e))
             return None
+
+    async def _download_with_retry(self, session: aiohttp.ClientSession, url: str) -> Optional[bytes]:
+        for delay in _RETRY_DELAYS:
+            try:
+                return await self._download(session, url)
+            except Exception as exc:
+                if not _is_temporary(exc):
+                    raise
+                logger.warning("Image download interrupted: %s. Retrying in %ss", _reason(exc), delay)
+            await asyncio.sleep(delay)
+        return await self._download(session, url)
 
     async def _download(self, session: aiohttp.ClientSession, url: str) -> Optional[bytes]:
         timeout = aiohttp.ClientTimeout(total=self.timeout)
         remote = Config.PIPELINE_MODE == "gemini"
         async with session.get(url, timeout=timeout, allow_redirects=not remote) as response:
+            if response.status in _RETRY_STATUSES:
+                raise _TemporaryStatus(f"HTTP {response.status}")
             if response.status != 200:
                 logger.warning("Image download failed: HTTP %d", response.status)
                 return None

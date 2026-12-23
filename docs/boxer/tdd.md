@@ -93,6 +93,7 @@ class DetectedObject:
 ### 3.2 Stage 1 — `ImageFetcher` (`common/image_fetch.py`)
 
 - 한 견적 안에서 `aiohttp.ClientSession`을 공유한다. URL별 제한 시간은 30초이며 쿠키는 공유하지 않는다.
+- 연결 끊김, 시간 초과, HTTP 408·429·500·502·503·504는 그 사진만 1초, 2초 뒤 다시 받는다(최대 3회). 404 같은 다른 응답, 인증서 오류, 깨진 파일은 다시 받지 않는다.
 - 이미지 디코딩 및 로컬 파일 읽기는 작업 스레드에서 실행한다.
 - 로컬 경로 지원: `file://` prefix 또는 `/`로 시작하는 절대 경로.
 - 실패 시 `None` 반환 (호출자가 `PipelineResult.error`로 변환).
