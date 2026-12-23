@@ -1,0 +1,20 @@
+{
+  "size": [
+    256,
+    192
+  ],
+  "response": {
+    "candidates": [
+      {
+        "finishReason": "STOP",
+        "content": {
+          "parts": [
+            {
+              "text": "{\n  \"objects\": [\n    {\n      \"label\": \"sofa\",\n      \"box_2d\": [465, 298, 860, 955],\n      \"confidence\": 0.98,\n      \"width_cm\": 350,\n      \"depth_cm\": 250,\n      \"height_cm\": 90\n    },\n    {\n      \"label\": \"cabinet\",\n      \"box_2d\": [570, 0, 995, 218],\n      \"confidence\": 0.95,\n      \"width_cm\": 90,\n      \"depth_cm\": 45,\n      \"height_cm\": 110\n    },\n    {\n      \"label\": \"table\",\n      \"box_2d\": [680, 246, 915, 372],\n      \"confidence\": 0.92,\n      \"width_cm\": 50,\n      \"depth_cm\": 50,\n      \"height_cm\": 55\n    },\n    {\n      \"label\": \"painting\",\n      \"box_2d\": [198, 663, 362, 746],\n      \"confidence\": 0.99,\n      \"width_cm\": 60,\n      \"depth_cm\": 3,\n      \"height_cm\": 80\n    },\n    {\n      \"label\": \"painting\",\n      \"box_2d\": [182, 796, 357, 893],\n      \"confidence\": 0.99,\n      \"width_cm\": 60,\n      \"depth_cm\": 3,\n      \"height_cm\": 80\n    },\n    {\n      \"label\": \"painting\",\n      \"box_2d\": [168, 952, 350, 1000],\n      \"confidence\": 0.99,\n      \"width_cm\": 60,\n      \"depth_cm\": 3,\n      \"height_cm\": 80\n    },\n    {\n      \"label\": \"pillow\",\n      \"box_2d\": [515, 420, 642, 502],\n      \"confidence\": 0.96,\n      \"width_cm\": 50,\n      \"depth_cm\": 15,\n      \"height_cm\": 50\n    },\n    {\n      \"label\": \"pillow\",\n      \"box_2d\": [555, 456, 655, 546],\n      \"confidence\": 0.98,\n      \"width_cm\": 55,\n      \"depth_cm\": 15,\n      \"height_cm\": 40\n    },\n    {\n      \"label\": \"pillow\",\n      \"box_2d\": [492, 517, 608, 590],\n      \"confidence\": 0.95,\n      \"width_cm\": 50,\n      \"depth_cm\": 15,\n      \"height_cm\": 50\n    },\n    {\n      \"label\": \"pillow\",\n      \"box_2d\": [505, 626, 568, 723],\n      \"confidence\": 0.97,\n      \"width_cm\": 60,\n      \"depth_cm\": 15,\n      \"height_cm\": 40\n    },\n    {\n      \"label\": \"pillow\",\n      \"box_2d\": [470, 762, 575, 856],\n      \"confidence\": 0.98,\n      \"width_cm\": 50,\n      \"depth_cm\": 15,\n      \"height_cm\": 50\n    }\n  ]\n}"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

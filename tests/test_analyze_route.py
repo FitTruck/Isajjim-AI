@@ -63,16 +63,13 @@ async def test_success_without_detections_is_not_an_error(tmp_path):
     sent.assert_awaited_once_with(9, result_data={"results": [{"image_id": 1, "objects": []}]})
 
 
-async def test_each_image_result_is_sent_in_one_callback(tmp_path):
+async def test_partial_download_does_not_report_a_missing_room_as_empty(tmp_path):
     img = tmp_path / "room.png"
     Image.new("RGB", (100, 50)).save(img)
 
     sent = await _run([(1, str(img)), (2, str(tmp_path / "missing.png"))], await _fake_pool())
 
-    payload = sent.await_args.kwargs["result_data"]["results"]
-    assert [r["image_id"] for r in payload] == [1, 2]
-    assert len(payload[0]["objects"]) > 0
-    assert payload[1]["objects"] == []  # failed download → empty, not a crash
+    sent.assert_awaited_once_with(9, error="Some images failed to process")
 
 
 async def test_slow_download_does_not_block_inference_and_order_is_preserved():
@@ -89,7 +86,7 @@ async def test_slow_download_does_not_block_inference_and_order_is_preserved():
             await second_processed.wait()
         else:
             await first_started.wait()
-        return Image.new("RGB", (10, 10))
+        return Image.new("RGB", (10, 10), "red" if url == "fast" else "blue")
 
     def process(self, image, image_id, image_url):
         observed.append(image_url)

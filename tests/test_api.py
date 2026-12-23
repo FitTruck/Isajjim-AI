@@ -1,6 +1,7 @@
 """API smoke tests. The fake pipeline still downloads images and posts callbacks."""
 
 import io
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -81,27 +82,41 @@ class TestAnalyzeFurniture:
                 callback, "CALLBACK_URL_TEMPLATE", origin + "estimates/{estimateId}/callback"
             )
             async with app.router.lifespan_context(app):
-                for estimate_id, paths in [(7, ["missing", "photo"]), (8, ["missing"])]:
+                for estimate_id, paths in [(7, ["photo", "photo"]), (8, ["missing"]), (9, ["missing", "photo"])]:
                     urls = [{"id": i, "url": origin + path} for i, path in enumerate(paths, 1)]
                     response = await client.post(
                         "/analyze-furniture", json={"estimate_id": estimate_id, "image_urls": urls}
                     )
                     assert response.json()["status"] == "processing"
 
-        assert len(callbacks) == 2
+        assert len(callbacks) == 3
         path, token, payload = callbacks[0]
         assert (path, token) == ("/estimates/7/callback", "test-token")
-        assert payload["results"][0] == {"image_id": 1, "objects": []}
+        assert payload["results"][0]["image_id"] == 1
+        assert payload["results"][0]["objects"][0]["object_id"] == "1:0"
         assert payload["results"][1]["image_id"] == 2
+        assert payload["results"][1]["objects"][0]["object_id"] == "1:0"
+        assert payload["results"][1]["objects"][0]["match_method"] == "DUPLICATE"
         assert payload["results"][1]["objects"][0]["width"] == 2000
         assert callbacks[1] == (
             "/estimates/8/callback", "test-token", {"error": "All images failed to process"}
+        )
+        assert callbacks[2] == (
+            "/estimates/9/callback", "test-token", {"error": "Some images failed to process"}
         )
 
     async def test_empty_image_urls_rejected(self, client):
         # Pydantic min_length=1 → 422
         r = await client.post("/analyze-furniture", json={"estimate_id": 1, "image_urls": []})
         assert r.status_code == 422
+
+    async def test_duplicate_image_ids_rejected_before_starting_a_job(self, client, monkeypatch):
+        job = AsyncMock()
+        monkeypatch.setattr("api.routes.furniture._analyze_and_callback", job)
+        urls = [{"id": 8, "url": "https://x/a"}, {"id": 8, "url": "https://x/b"}]
+        r = await client.post("/analyze-furniture", json={"estimate_id": 1, "image_urls": urls})
+        assert r.status_code == 422
+        job.assert_not_awaited()
 
     async def test_too_many_image_urls_rejected(self, client):
         urls = [{"id": i, "url": f"https://x/{i}.jpg"} for i in range(21)]

@@ -1,6 +1,7 @@
 """Shared image inputs, execution and callback contract for both pipelines."""
 
 import asyncio
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +22,39 @@ class DetectedObject:
     depth_mm: float = 0.0
     height_mm: float = 0.0
     volume_m3: float = 0.0
+    object_id: Optional[str] = None
+    match_method: str = "ORIGINAL"
+    clothing: Optional[dict] = None
+    # Internal evidence for a bedding conflict. Never replace the scene score.
+    clothing_crop_score: float = 0.0
+
+    @property
+    def measured(self) -> bool:
+        return all(
+            math.isfinite(n) and n > 0 for n in (self.width_mm, self.depth_mm, self.height_mm)
+        )
+
+    def observation(self, image_id, index):
+        item = {
+            "label": self.label,
+            "object_id": self.object_id or f"{image_id}:{index}",
+            "match_method": self.match_method,
+            "confidence": round(float(self.confidence), 6),
+            "bbox_xyxy": [round(float(v), 2) for v in self.bbox_xyxy],
+            "center_x": round(float(self.center_xy[0]), 1),
+            "center_y": round(float(self.center_xy[1]), 1),
+            "measurement_status": "UNMEASURED",
+        }
+        if self.clothing is not None:
+            item.update(measurement_status="ESTIMATED", clothing=self.clothing)
+        elif self.measured:
+            item.update(
+                measurement_status="MEASURED",
+                width=self.width_mm,
+                depth=self.depth_mm,
+                height=self.height_mm,
+            )
+        return item
 
 
 @dataclass
@@ -29,6 +63,7 @@ class PipelineResult:
     image_url: Optional[str]
     objects: List[DetectedObject] = field(default_factory=list)
     error: Optional[str] = None
+    duplicate_of: Optional[int] = None
 
 
 class ImagePipeline(ABC):
@@ -76,17 +111,7 @@ class ImagePipeline(ABC):
             payload.append(
                 {
                     "image_id": r.image_id,
-                    "objects": [
-                        {
-                            "label": o.label,
-                            "width": o.width_mm,
-                            "depth": o.depth_mm,
-                            "height": o.height_mm,
-                            "center_x": round(o.center_xy[0], 1),
-                            "center_y": round(o.center_xy[1], 1),
-                        }
-                        for o in r.objects
-                    ],
+                    "objects": [o.observation(r.image_id, i) for i, o in enumerate(r.objects)],
                 }
             )
         return {"results": payload}

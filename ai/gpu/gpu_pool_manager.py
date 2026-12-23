@@ -92,20 +92,16 @@ class GPUPoolManager:
             await self.release(device)
 
     def get_status(self) -> Dict:
-        try:
-            import torch
-
-            mem_for_cuda = torch.cuda.is_available()
-        except Exception:
-            mem_for_cuda = False
-
         devices: Dict[str, Dict] = {}
         for device, slot in self._slots.items():
             mem_mb = 0
-            if mem_for_cuda and device.startswith("cuda:"):
+            if device.startswith("cuda:"):
                 try:
-                    idx = int(device.split(":")[1])
-                    mem_mb = int(torch.cuda.memory_allocated(idx) / (1024 * 1024))
+                    import torch
+
+                    if torch.cuda.is_available():
+                        idx = int(device.split(":")[1])
+                        mem_mb = int(torch.cuda.memory_allocated(idx) / (1024 * 1024))
                 except Exception:
                     pass
             devices[device] = {

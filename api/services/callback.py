@@ -38,13 +38,12 @@ async def send_callback(
     for attempt in range(CALLBACK_RETRY_COUNT + 1):
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(url, json=payload, headers=headers) as response:
+                async with session.post(url, json=payload, headers=headers, allow_redirects=False) as response:
                     if 200 <= response.status < 300:
                         logger.info(f"[Callback] OK estimate_id={estimate_id} status={response.status}")
                         return True
-                    body = await response.text()
                     logger.warning(
-                        f"[Callback] FAIL estimate_id={estimate_id} status={response.status} body={body[:200]}"
+                        f"[Callback] FAIL estimate_id={estimate_id} status={response.status}"
                     )
         except aiohttp.ClientError as e:
             logger.warning(f"[Callback] network error attempt {attempt + 1}: {e}")

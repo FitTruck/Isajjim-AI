@@ -1,147 +1,154 @@
-# boxer-Isajjim
+# Isajjim-AI
 
-가구 분석을 위한 FastAPI 기반 AI 서버.
-**OWLv2 (LVIS+ 큐레이션 어휘) → Depth Pro → Meta Boxer (3D OBB lifting)** 파이프라인으로
-2D 이미지에서 가구를 탐지하고 절대 치수/부피를 산출한다.
+이사찜의 가구 분석 서버다. 방 사진을 받아 가구·가전의 종류, 위치, 치수를 추정하고 백엔드에 콜백으로 돌려준다.
 
-> Isajjim-AI의 API 명세를 따르되, **PLY 파일을 생성/저장하지 않으므로**
-> GCS 업로드와 `ply_url` 응답 필드는 모두 제거되었다.
+FastAPI 서버 하나가 세 가지 실행 모드를 제공한다. 요청과 콜백 형식은 모드와 관계없이 같다.
 
----
+| `PIPELINE_MODE` | 분석 방법 | 실행 환경 | 용도 |
+|---|---|---|---|
+| `gemini` | Gemini API에 사진을 보내 품목과 치수를 추정 | CPU, 메모리 2GB | **초기 MVP** |
+| `boxer` (코드 기본값) | OWLv2 → Depth Pro → BoxerNet을 직접 실행 | GPU 서버 | 자체 모델 추론 |
+| `fake` | 사진은 실제로 내려받고 고정된 결과를 반환 | CPU | 서비스 간 E2E 테스트 |
 
-## 핵심 차이점: SAM-3D vs Boxer
+`gemini` 모드는 고객 사진을 Google로 전송한다. 사진 이용이 허용된 환경에서만 켠다. 치수는 모두 사진에서 얻은 추정치다.
 
-| 항목 | Isajjim-AI (SAM-3D) | boxer-Isajjim (Boxer) |
-|------|---------------------|----------------------|
-| 3D 생성 | Gaussian Splat PLY | 3D OBB 직접 (no PLY) |
-| 절대 부피 | DB 표준 치수와 비교 후 변환 | **모델이 metric 단위로 직접 출력** |
-| GCS 업로드 | PLY → `ply_url` | **없음** |
-| 응답 `ply_url` | 있음 | **제거됨** |
-| 응답 `type` (서브타입) | DB 비교로 매칭 | **없음** (비교 로직 제거) |
+## 구조
 
----
-
-## 디렉토리 구조
-
-```
-boxer-Isajjim/
-├── ai/
-│   ├── config.py
-│   ├── gpu/                        # 초기화된 장치만 배정하는 대기열
-│   │   └── gpu_pool_manager.py
-│   └── pipeline/
-│       ├── base.py                 # 공통 실행 방식, 결과 자료형, JSON 변환
-│       ├── image_fetch.py          # 이미지 URL → PIL
-│       ├── owlv2_detection.py      # OWLv2 텍스트-프롬프트 탐지
-│       ├── depth_estimation.py     # Depth Pro (metric depth + focal)
-│       ├── boxer_lifter.py         # BoxerNet 3D OBB lifting
-│       ├── furniture_pipeline.py   # 오케스트레이터
-│       └── lvisplus_classes.csv    # OWLv2 프롬프트 어휘 (93개 가구/물품)
-├── api/
-│   ├── app.py                      # FastAPI app + startup
-│   ├── config.py                   # 콜백 설정, torch 실행 환경
-│   ├── models.py                   # Pydantic 요청/응답
-│   ├── routes/{health,furniture}.py
-│   └── services/
-│       ├── analysis.py             # 다운로드, 장치 배정, 결과 수집
-│       └── callback.py             # 백엔드 callback POST
-├── tests/                          # pytest 단위 + e2e_pipeline.py 스모크
-├── requirements-core.txt           # 공통 실행 의존성
-├── requirements.txt                # 로컬 개발 및 테스트
-└── pytest.ini
+```mermaid
+flowchart LR
+    BE[Isajjim-Backend] -->|POST /analyze-furniture| API[FastAPI]
+    API -->|즉시 응답: processing| BE
+    API --> DL[사진 다운로드<br/>사본 확인]
+    ST[(사진 저장소)] --> DL
+    DL --> POOL{파이프라인 풀}
+    POOL -->|gemini| G[Gemini API<br/>응답 검증]
+    POOL -->|boxer| B[OWLv2 → Depth Pro<br/>→ BoxerNet]
+    G --> LINK[사진 간 같은 물건 연결]
+    B --> LINK
+    LINK -->|결과 콜백| BE
 ```
 
----
+1. 요청을 받으면 바로 `processing`으로 응답하고 백그라운드에서 분석한다.
+2. 사진을 내려받는다. 같은 견적에 같은 사진이 또 있으면 앞선 분석 결과를 재사용한다.
+3. 풀에서 빈 파이프라인을 배정받아 사진을 한 장씩 분석한다. 파이프라인이 N개면 최대 N장을 동시에 분석하고, 내려받은 사진은 최대 2N장까지 메모리에 둔다.
+4. 여러 사진에 나온 같은 물건을 하나의 `object_id`로 묶는다.
+5. 견적마다 콜백을 한 번 보낸다. 전송에 실패하면 기본 1회 재시도한다.
 
-## 설치
+작업은 메모리에만 있다. 분석 중에 서버가 재시작되면 그 견적의 콜백은 전송되지 않는다.
 
-> 아래 명령은 Python 3.11 환경에서 저장소 루트(`boxer-Isajjim/`)를 기준으로 실행한다.
+### Gemini 모드
 
-```bash
-# 1) Python 의존성
+사진의 긴 변을 1,536픽셀 이하로 줄인 JPEG만 전송한다. 원본 URL, EXIF, 견적 ID는 보내지 않는다. 응답은 [스키마 검증](ai/pipeline/gemini_schema.py)을 통과해야 결과로 쓴다.
+
+[전용 Compose](compose.hydrogen.yaml)는 `gemini-4-hydrogen`을 먼저 호출한다. 시간 초과, 429, 5xx 같은 장애가 나면 그 사진만 `gemini-3.1-flash-lite`로 다시 시도한다. 다른 제공자의 세 번째 모델도 설정할 수 있으며 기본은 꺼져 있다. 자세한 조건은 [Gemini 안내](docs/gemini/guide.md)에 있다.
+
+### Boxer 모드
+
+| 단계 | 모델 | 결과 |
+|---|---|---|
+| 탐지 | OWLv2 | 품목, 2D 박스 |
+| 깊이 | Depth Pro | 미터 단위 깊이, 초점 거리 |
+| 3D 변환 | BoxerNet | 가로·깊이·높이 |
+
+세 모델이 모두 준비된 장치에만 작업을 배정한다. 품목별 허용 범위를 벗어난 치수는 [보정](ai/pipeline/dimension_bounds.py)한다.
+
+## 빠르게 확인하기
+
+Python 3.11을 사용한다. 아래 명령은 API 키와 네트워크 호출 없이 저장된 Gemini 응답을 콜백 JSON으로 바꾼다.
+
+```sh
+git clone https://github.com/FitTruck/Isajjim-AI.git
+cd Isajjim-AI
+python3.11 -m venv .venv-gemini
+.venv-gemini/bin/python -m pip install -r requirements-gemini.txt
+.venv-gemini/bin/python -m scripts.check_gemini --replay tests/fixtures/gemini-room.json
+```
+
+## Gemini 서버 실행
+
+환경 파일을 저장소 밖에 만들고 소유자만 읽을 수 있게 한다. 예: `/etc/isajjim/ai.env`
+
+```dotenv
+GEMINI_API_KEY=<Google API 키>
+AUTH_TOKEN=<백엔드와 같은 32~256자 토큰>
+GEMINI_ALLOW_REQUESTS=true
+GEMINI_IMAGE_HOSTS=<사진 서버 호스트>
+CALLBACK_URL_TEMPLATE=https://<백엔드 호스트>/api/v1/estimates/{estimateId}/callback
+GEMINI_CONCURRENCY=1
+```
+
+```sh
+sudo docker compose --env-file /etc/isajjim/ai.env -f compose.hydrogen.yaml up -d --build
+curl http://127.0.0.1:8000/health
+```
+
+`{"status":"healthy","device":"gemini"}`가 나오면 서버가 준비된 것이다. API 키의 유효성과 Gemini 접속은 확인하지 않는다.
+
+- 필수 설정이 없거나 형식이 틀리면 서버가 시작되지 않는다.
+- 포트는 서버 내부의 `127.0.0.1:8000`에만 열린다. 백엔드가 다른 서버에 있으면 앞에 HTTPS 프록시를 둔다.
+- 백엔드에는 `AI_USE_SERVER=true`, `AI_BASE_URL`, 같은 `AUTH_TOKEN`을 설정한다.
+- Compose에는 재시작 정책과 메모리 제한이 없다. 상시 운영할 때는 추가한다.
+
+### 메모리
+
+**2GB 서버에서는 `GEMINI_CONCURRENCY=1`로 실행한다.** 약 2,500만 화소 사진으로 측정한 프로세스 최대 메모리다. Gemini 응답은 저장된 값으로 대체했다.
+
+| 환경 | 동시 처리 | 사진 | 최대 메모리 |
+|---|---:|---:|---:|
+| EC2 `t4g.small` (ARM64) | 1 | 6장 | 0.91GB |
+| Mac | 1 | 10장 | 1.03GB |
+| Mac | 2 (기본값) | 10장 | 1.87GB |
+
+## Boxer 서버 실행
+
+모델 가중치만 약 2.9GB를 차지하고 추론할 때 더 늘어난다. 2GB 서버에서는 실행할 수 없다.
+
+```sh
 pip install -r requirements.txt
-
-# 2) Boxer 레포 클론 + 체크포인트 다운로드
-#    repo 루트에서 클론하면 ./boxer 에 받아진다. 이 위치가 BOXER_REPO_PATH의
-#    기본값이므로, 여기에 클론하면 BOXER_REPO_PATH를 따로 export할 필요가 없다.
 git clone https://github.com/facebookresearch/boxer.git
-cd boxer && bash scripts/download_ckpts.sh && cd ..
+(cd boxer && bash scripts/download_ckpts.sh)
 
-# 3) 다운로드된 체크포인트 파일명 확인
-#    파일명에 모델 구성 해시가 붙어 버전마다 다르므로, 직접 확인해야 한다.
-ls boxer/ckpts/*.ckpt
-#    예시 출력: boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt
-
-# 4) 환경변수 — 위 ls로 확인한 "실제" 경로를 그대로 지정 (필수, 기본값 없음)
-export BOXER_CHECKPOINT="$PWD/boxer/ckpts/boxernet_hw960in4x6d768-3e37cfc4.ckpt"
-
-#    (선택) boxer를 repo 루트가 아닌 다른 곳에 클론했을 때만 지정한다.
-#    기본값은 ./boxer 이므로 위 2)대로 클론했다면 생략.
-# export BOXER_REPO_PATH=/abs/path/to/boxer
+export BOXER_CHECKPOINT="$(ls "$PWD"/boxer/ckpts/boxernet_*.ckpt | head -n 1)"
+export AUTH_TOKEN=<백엔드와 같은 토큰>
+export CALLBACK_URL_TEMPLATE='https://<백엔드 호스트>/api/v1/estimates/{estimateId}/callback'
+uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-> 서버는 세 모델이 모두 준비된 장치에만 작업을 배정한다.
-> Docker에서는 기본적으로 시작 시 체크포인트를 검사한다.
-> 모델 없이 통합 테스트를 실행할 때는 `PIPELINE_MODE=fake DEVICES=cpu`를 설정하고
-> Docker에서는 `REQUIRE_BOXER_CHECKPOINT=false`도 지정한다.
+OWLv2와 Depth Pro는 처음 실행할 때 Hugging Face에서 내려받는다. 장치는 모든 CUDA GPU, MPS, CPU 순으로 자동 선택한다. 워커는 1개로 두고 GPU 수만큼 병렬 처리한다.
 
-추가 환경변수:
-
-| Var | 기본값 | 설명 |
-|-----|--------|------|
-| `OWLV2_MODEL` | `google/owlv2-base-patch16-ensemble` | OWLv2 HF repo id |
-| `OWLV2_CONFIDENCE` | `0.25` | 탐지 confidence threshold |
-| `OWLV2_CHUNK_SIZE` | `256` | 텍스트 프롬프트 chunk 크기 |
-| `OWLV2_CLASSES_CSV` | (없음 → `ai/pipeline/lvisplus_classes.csv`) | 어휘 CSV 경로 override |
-| `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | Depth Pro HF 가중치 |
-| `BOXER_CHECKPOINT` | **(필수, 기본값 없음)** | BoxerNet 체크포인트 절대 경로. Docker 시작 스크립트는 `ckpts/`에서 자동 탐색 |
-| `BOXER_REPO_PATH` | `./boxer` (repo 루트 기준) | 클론한 facebookresearch/boxer 경로. 기본 위치에 클론했다면 생략 가능 |
-| `DEVICES` | (auto: 모든 CUDA GPU → MPS → CPU) | 예: `cuda:0,cuda:1` |
-| `CALLBACK_URL_TEMPLATE` | `https://api.isajjim.kro.kr/api/v1/estimates/{estimateId}/callback` | 비동기 결과 callback URL |
-| `PIPELINE_MODE` | `boxer` | `fake`면 모델 없이 고정 결과를 반환(통합 E2E 전용, [isajjim-e2e](https://github.com/FitTruck/isajjim-e2e)) |
-| `AUTH_TOKEN` | (필수) | 백엔드 `X-Internal-Token` 헤더에 실리는 공유 시크릿. Isajjim-Backend의 `auth.internal-token`과 동일해야 함 |
-
----
-
-## 실행
-
-```bash
-# 개발 (auto-reload)
-uvicorn api:app --host 0.0.0.0 --port 8000 --reload --log-level debug
-
-# 프로덕션
-uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1 --log-level info
-```
-
-멀티 GPU 환경에서는 워커 1개를 권장한다. 정상 장치가 N개면 최대 N장이 동시에 추론되고,
-다운로드부터 추론 완료까지 처리 중인 사진은 전체 요청을 합쳐 최대 2N장이다.
-
-Docker는 `requirements-core.txt`와 서버용 OpenCV를 설치한다. 개발용 패키지,
-연구용 이미지, 평가 스크립트와 캐시는 빌드에서 제외한다.
-
----
+Boxer 모드는 들어오는 요청의 토큰을 검사하지 않는다. 외부에 직접 공개하지 않는다.
 
 ## API
 
-### `POST /analyze-furniture` (비동기 callback)
+### `POST /analyze-furniture`
 
-요청:
+`gemini` 모드에서는 `X-Internal-Token` 헤더에 `AUTH_TOKEN`을 넣어야 한다. 사진은 한 번에 1~20장이며 ID는 서로 다른 양수여야 한다.
+
 ```json
 {
   "estimate_id": 123,
   "image_urls": [
-    {"id": 101, "url": "https://firebase.../1.jpg"},
-    {"id": 102, "url": "https://firebase.../2.jpg"}
+    {"id": 101, "url": "https://photos.example.com/1.jpg"},
+    {"id": 102, "url": "https://photos.example.com/2.jpg"}
   ]
 }
 ```
 
-즉시 응답:
+접수되면 바로 응답한다.
+
 ```json
 {"success": true, "estimate_id": 123, "status": "processing"}
 ```
 
-분석이 끝나면 `CALLBACK_URL_TEMPLATE`로 POST:
+| 상태 코드 | 의미 |
+|---|---|
+| 401 | 토큰이 없거나 다름 (`gemini`) |
+| 422 | 요청 형식 오류, 또는 허용하지 않은 사진 주소 (`gemini`) |
+
+### 결과 콜백
+
+`CALLBACK_URL_TEMPLATE`에 견적 ID를 넣은 주소로 보낸다. `X-Internal-Token` 헤더에 `AUTH_TOKEN`이 실린다.
+
 ```json
 {
   "results": [
@@ -150,11 +157,31 @@ Docker는 `requirements-core.txt`와 서버용 OpenCV를 설치한다. 개발용
       "objects": [
         {
           "label": "sofa",
+          "object_id": "101:0",
+          "match_method": "ORIGINAL",
+          "confidence": 0.88,
+          "bbox_xyxy": [140.5, 180.0, 940.5, 540.0],
+          "center_x": 540.5,
+          "center_y": 360.0,
+          "measurement_status": "MEASURED",
           "width": 1850.0,
           "depth": 920.0,
-          "height": 870.0,
-          "center_x": 540.5,
-          "center_y": 360.0
+          "height": 870.0
+        }
+      ]
+    },
+    {
+      "image_id": 102,
+      "objects": [
+        {
+          "label": "sofa",
+          "object_id": "101:0",
+          "match_method": "OVERLAP",
+          "confidence": 0.83,
+          "bbox_xyxy": [64.0, 107.0, 824.0, 487.0],
+          "center_x": 444.0,
+          "center_y": 297.0,
+          "measurement_status": "UNMEASURED"
         }
       ]
     }
@@ -162,53 +189,128 @@ Docker는 `requirements-core.txt`와 서버용 OpenCV를 설치한다. 개발용
 }
 ```
 
-치수는 **mm**, 중심 좌표는 **픽셀**이다. 사진 순서와 ID를 유지해 견적당 한 번 콜백한다.
+- 치수는 **mm**, 좌표는 원본 사진의 **픽셀**이다.
+- `object_id`가 같으면 실물 하나다. 위 예시는 두 사진에 찍힌 소파 한 개다. 수량과 치수를 두 번 더하지 않는다.
+- `match_method`는 최초 관측 `ORIGINAL`, 같은 사진의 사본 `DUPLICATE`, 다른 각도에서 찍힌 같은 물건 `OVERLAP`이다.
+- `UNMEASURED`에는 치수 필드가 없다. 0으로 취급하지 않는다.
+- `ESTIMATED`는 의류 실험 기능을 켠 Boxer 모드에서만 나온다. 치수 대신 포장 박스 수를 담은 `clothing`이 들어 있다.
+- 물건이 없는 정상 사진은 `objects`가 빈 배열이다.
 
-- 장치가 준비되지 않으면 `{"error": "AI pipeline is not ready"}`를 보낸다.
-- 모든 사진에서 다운로드 또는 분석에 실패하면 `{"error": "All images failed to process"}`를 보낸다.
-- 일부만 실패하면 해당 사진은 `objects: []`로 보낸다. 분석은 성공했지만 검출한 가구가 없는 사진도 빈 목록으로 표시한다.
+분석에 실패하면 결과 대신 `error`만 보낸다. 사진 한 장이라도 실패하면 부분 결과를 보내지 않는다.
 
-### `GET /health`, `GET /gpu-status`
+| `error` | 상황 |
+|---|---|
+| `AI pipeline is not ready` | 준비된 파이프라인이 없음 |
+| `Some images failed to process` | 일부 사진 실패 |
+| `All images failed to process` | 모든 사진 실패 |
+| `Furniture analysis failed` | 서버 내부 오류 |
 
-`/health`는 서버의 생존 여부와 첫 번째 정상 장치 종류(`cuda`, `mps`, `cpu`, 없으면 `unavailable`)를 반환한다.
-분석 가능 여부는 `/gpu-status`의 `pipelines_initialized > 0`으로 확인한다. `available_devices`는 지금 바로 배정할 수 있는 장치 수다.
+[사진 연결 기준](docs/photo-items.md)에 물건을 묶는 조건과 한계가 있다.
 
----
+### 상태 확인
+
+- `GET /health`: 서버 생존 여부와 장치 종류. 준비된 파이프라인이 없으면 `device`가 `unavailable`이다.
+- `GET /gpu-status`: 파이프라인별 상태. `pipelines_initialized`가 1 이상이면 분석할 수 있다. Gemini 모드에서도 같은 경로를 쓴다.
+
+## 환경변수
+
+### 공통
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `PIPELINE_MODE` | `boxer` | `gemini`, `boxer`, `fake` |
+| `AUTH_TOKEN` | 없음 | 백엔드와 공유하는 토큰. `gemini`에서는 32~256자가 필수 |
+| `CALLBACK_URL_TEMPLATE` | `gemini`는 없음(필수), 나머지는 운영 백엔드 주소 | `{estimateId}`를 포함한 콜백 주소 |
+| `CALLBACK_TIMEOUT_SECONDS` | `30` | 콜백 제한 시간(초) |
+| `CALLBACK_RETRY_COUNT` | `1` | 콜백 재시도 횟수 |
+| `LOG_LEVEL` | `INFO` | 로그 수준 |
+
+### Gemini
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `GEMINI_API_KEY` | 없음(필수) | Google API 키. `AUTH_TOKEN`과 달라야 함 |
+| `GEMINI_ALLOW_REQUESTS` | `false` | `true`여야 서버가 시작됨 |
+| `GEMINI_IMAGE_HOSTS` | 없음(필수) | 허용할 사진 서버 호스트. 쉼표로 구분, HTTPS만 허용 |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | 첫 번째 모델. 전용 Compose에서는 고정 |
+| `GEMINI_FALLBACK_MODEL` | 꺼짐. 전용 Compose는 `gemini-3.1-flash-lite` | 장애 시 사용할 모델 |
+| `GEMINI_CONCURRENCY` | `2` | 동시 분석 수(1~8) |
+
+세 번째 모델용 `VISION_FALLBACK_*`은 [Gemini 안내](docs/gemini/guide.md#3-서버-환경)를 참고한다.
+
+### Boxer
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `BOXER_CHECKPOINT` | 없음(필수) | BoxerNet 체크포인트 경로. Docker는 `ckpts/`에서 자동으로 찾음 |
+| `BOXER_REPO_PATH` | `./boxer` | 내려받은 Boxer 저장소 경로 |
+| `DEVICES` | 자동 | 예: `cuda:0,cuda:1` |
+| `OWLV2_MODEL` | `google/owlv2-base-patch16-ensemble` | 탐지 모델 |
+| `OWLV2_CONFIDENCE` | `0.25` | 탐지 신뢰도 기준 |
+| `DEPTH_PRO_MODEL` | `apple/DepthPro-hf` | 깊이 모델 |
+| `BOXER_AUTOCAST` | `auto` | 추론 정밀도: `bf16`, `fp16`, `fp32` |
+| `SANITIZE_DIMENSIONS` | `true` | 품목별 치수 보정 |
+| `CLOTHING_MODEL_PATH` | 꺼짐 | [실험용 의류 분량 모델](docs/boxer/clothing.md) 경로 |
+
+## 디렉터리
+
+```text
+Isajjim-AI/
+├── api/                       # FastAPI 앱, 요청 검증, 분석 흐름, 콜백
+├── ai/
+│   ├── config.py              # 실행 모드와 모델 설정
+│   ├── gpu/                   # 파이프라인 풀
+│   └── pipeline/
+│       ├── base.py            # 공통 인터페이스와 결과 형식
+│       ├── image_fetch.py     # 사진 다운로드와 디코딩
+│       ├── frame_copies.py    # 같은 사진 찾기
+│       ├── observations.py    # 사진 간 같은 물건 연결
+│       ├── gemini_*.py        # Gemini 호출과 응답 검증
+│       ├── furniture_pipeline.py   # Boxer 모드 전체 흐름
+│       ├── owlv2_detection.py, depth_estimation.py, boxer_lifter.py
+│       ├── clothing_*.py      # 의류 분량 추정(Boxer 모드, 실험용)
+│       └── lvisplus_classes.csv    # 지원 품목
+├── scripts/                   # 응답 재생과 정확도 평가
+├── tests/
+├── docs/
+│   ├── photo-items.md         # 공통
+│   ├── gemini/
+│   └── boxer/
+├── compose.hydrogen.yaml      # Gemini 서버 실행 설정
+└── Dockerfile                 # gemini, boxer 두 빌드 대상
+```
 
 ## 테스트
 
-```bash
-pytest -v                          # 전체 단위 테스트
-pytest --cov=ai --cov=api          # 커버리지
-python tests/e2e_pipeline.py ai/imgs/img.png   # OWLv2 + Depth Pro + BoxerNet 풀 스택 스모크
+```sh
+pip install -r requirements.txt
+pytest
 ```
 
-모델 weight 없이 통과하는 테스트: `tests/test_*.py` 전부 (`e2e_pipeline.py`만 가중치 필요).
-실제 추론 검증은 boxer 체크포인트 + Depth Pro 가중치가 있는 환경에서 `e2e_pipeline.py`로 수행.
+모델 가중치와 API 키가 필요 없다. 실제 Boxer 추론은 가중치를 받은 환경에서 `python tests/e2e_pipeline.py <사진>`으로 확인한다.
 
----
+`main` 대상 PR에서는 백엔드·프론트엔드와 함께 띄우는 [통합 E2E](https://github.com/FitTruck/isajjim-e2e)가 `fake` 모드로 실행된다. 문서만 바꾼 PR은 제외한다.
 
-## 데이터 흐름 요약
+## 배포
 
-```
-URL → PIL Image → 장치 배정
-   │
-   ▼
-OWLv2 (LVIS+ CSV 프롬프트, chunked + NMS)  ───→  bbox (xyxy), label, score
-   │
-   ▼
-Depth Pro  ───→  (H, W) metric depth  + focal_length_px
-   │
-   ▼
-BoxerNet ( img + predicted intrinsics + gravity-aligned pose + sparse 3D pts + bb2d )
-   │
-   ▼
-ObbTW  ───→  bb3_diagonal (m), bb3_volumes (m³), bb3_center_world
-                  + input_index (원본 detection 매칭용)
-   │
-   ▼
-JSON ( label, width_mm, depth_mm, height_mm, center_x, center_y )
-   │
-   ▼
-Backend callback POST
-```
+Dockerfile에는 두 빌드 대상이 있다. 대상을 지정하지 않으면 `boxer`가 만들어진다.
+
+| 대상 | 내용 | 배포 방법 |
+|---|---|---|
+| `gemini` | PyTorch와 가중치가 없는 이미지 | 전용 Compose로 직접 실행 |
+| `boxer` | CUDA용 PyTorch 포함. 가중치는 실행할 때 마운트 | `main`에 푸시하면 [워크플로](.github/workflows/build-image.yml)가 GCP GPU VM에 배포 |
+
+`main` 자동 배포는 Gemini 서버를 갱신하지 않는다.
+
+## 문서
+
+| 구분 | 문서 | 내용 |
+|---|---|---|
+| 공통 | [여러 사진에서 같은 물건 찾기](docs/photo-items.md) | 사본과 물건 연결 기준, 한계 |
+| Gemini | [Gemini 사진 분석](docs/gemini/guide.md) | 장애 전환, 설정, 실패 기준, 사용량 확인 |
+| Boxer | [기술 설계](docs/boxer/tdd.md) | 파이프라인, GPU 풀, API 구현 |
+| Boxer | [최적화 기록](docs/boxer/opt.md) | 적용한 최적화와 기각한 가설 |
+| Boxer | [정확도 로드맵](docs/boxer/accuracy-roadmap-2026-06.md) | 2026년 6월 개선 제안 |
+| Boxer | [검출기 비교와 3D 기하](docs/boxer/owlv2-vs-sam3-and-geometry.md) | OWLv2와 SAM3 비교 실험 |
+| Boxer | [의류 포장량 추정](docs/boxer/clothing.md) | 실험 기능 설정과 검증 |
+| Boxer | [의류 포장량과 여분 검증](docs/boxer/packing-upper.md) | 합성 데이터 실험 |

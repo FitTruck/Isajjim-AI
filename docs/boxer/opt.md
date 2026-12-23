@@ -1,4 +1,4 @@
-# 최적화 기록 (boxer-Isajjim)
+# Boxer 모드 최적화 기록
 
 > 원본 [facebookresearch/boxer](https://github.com/facebookresearch/boxer) 대비 **팀이 설계·추가한 최적화만** 기록한다.
 > `boxer/` 서브디렉토리(Meta 원본)는 대상이 아니며, `ai/`·`api/`의 변경만 기록한다.

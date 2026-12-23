@@ -7,7 +7,8 @@ vocabularies we chunk the queries and merge with class-agnostic NMS.
 
 import logging
 import os
-from typing import Dict, List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import torch
@@ -106,10 +107,17 @@ class Owlv2Detector:
     # Detection
     # ------------------------------------------------------------------
     @torch.inference_mode()
-    def detect(self, image: Image.Image) -> Dict[str, np.ndarray]:
+    def detect(
+        self,
+        image: Image.Image,
+        *,
+        clothing_prompts: Optional[List[str]] = None,
+        probe_missing: bool = False,
+    ) -> Dict[str, Any]:
         """Run OWLv2 with chunked text queries, NMS-merge across chunks."""
+        extra = {"clothing": empty_detections()} if clothing_prompts else {}
         if self.model is None:
-            return empty_detections()
+            return {**empty_detections(), **extra}
 
         all_boxes: List[np.ndarray] = []
         all_scores: List[np.ndarray] = []
@@ -119,10 +127,33 @@ class Owlv2Detector:
         for start in range(0, len(self.prompts), self.chunk_size):
             stop = start + self.chunk_size
             prompts_chunk = self.prompts[start:stop]
+            # Share the scene pass. A clothing region inside a wardrobe must not
+            # compete against its furniture in the per-patch argmax or in NMS.
+            clothes = clothing_prompts if start == 0 and clothing_prompts else []
             inputs = self.processor(
-                text=[prompts_chunk], images=image, return_tensors="pt"
+                text=[prompts_chunk + clothes], images=image, return_tensors="pt"
             ).to(self.device)
             outputs = self.model(**inputs)
+            if clothes:
+                split = len(prompts_chunk)
+                regions = SimpleNamespace(logits=outputs.logits[..., split:], pred_boxes=outputs.pred_boxes)
+                found = self.processor.post_process_grounded_object_detection(
+                    outputs=regions, target_sizes=target, threshold=0.12 if probe_missing else 0.25
+                )[0]
+                if len(found["boxes"]):
+                    # The inventory threshold stays at 0.25. Keep a separate
+                    # shortlist only on frames where no clothing cleared it.
+                    scores = found["scores"].cpu().numpy()
+                    keep = scores > 0.25
+                    key = "clothing"
+                    if probe_missing and not keep.any():
+                        key = "clothing_probe"
+                        keep = scores > 0.12
+                    extra[key] = merge_chunks_nms(
+                        [found["boxes"].cpu().numpy()[keep]], [scores[keep]],
+                        [found["labels"].cpu().numpy()[keep]], clothes, 0.5,
+                    )
+                outputs = SimpleNamespace(logits=outputs.logits[..., :split], pred_boxes=outputs.pred_boxes)
             post = self.processor.post_process_grounded_object_detection(
                 outputs=outputs, target_sizes=target, threshold=self.confidence
             )[0]
@@ -135,8 +166,9 @@ class Owlv2Detector:
             all_label_ids.append(local_ids + start)
 
         if not all_boxes:
-            return empty_detections()
-        return merge_chunks_nms(
+            return {**empty_detections(), **extra}
+        furniture = merge_chunks_nms(
             all_boxes, all_scores, all_label_ids, self.display_labels, self.nms_iou
         )
+        return {**furniture, **extra}
 

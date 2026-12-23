@@ -1,15 +1,6 @@
-# Shared runtime dependencies. Install one OpenCV variant in each environment.
-# ---- Web framework ----
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-pydantic>=2.5.0
-
-# ---- HTTP client (image fetch + backend callback) ----
-aiohttp>=3.8.0
-
-# ---- Image / numeric ----
-pillow>=10.0.0
-numpy>=1.24.0
+# Boxer runtime dependencies. Install one OpenCV variant in each environment.
+-r requirements-runtime.txt
+scipy>=1.10.0                 # OWLv2 image resizing in transformers 4.52.4
 
 # ---- ML core ----
 torch>=2.1.0

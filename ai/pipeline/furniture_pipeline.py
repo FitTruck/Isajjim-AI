@@ -7,6 +7,7 @@ Boxer outputs absolute metric dimensions, so no relative→absolute conversion i
 """
 
 import logging
+import math
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,8 +18,10 @@ from ai.config import Config
 
 from .base import DetectedObject, ImagePipeline, PipelineResult
 from .boxer_lifter import BoxerLifter
+from .clothing_amount import PROMPTS, ClothingEstimator, ClothingHead
 from .depth_estimation import DepthEstimator
 from .dimension_bounds import sanitize_dims
+from .distinct_cargo import distinct_cargo
 from .owlv2_detection import Owlv2Detector
 
 logger = logging.getLogger(__name__)
@@ -34,6 +37,8 @@ def _dims_mm(label: str, obb: Any) -> Tuple[float, float, float, float, List[str
     if obb is None:
         return 0.0, 0.0, 0.0, 0.0, []
     w_mm, d_mm, h_mm = obb.width_m * 1000.0, obb.depth_m * 1000.0, obb.height_m * 1000.0
+    if not all(math.isfinite(d) and d > 0 for d in (w_mm, d_mm, h_mm)):
+        return 0.0, 0.0, 0.0, 0.0, []
     corrections: List[str] = []
     if Config.SANITIZE_DIMENSIONS:
         w_mm, d_mm, h_mm, corrections = sanitize_dims(
@@ -70,8 +75,44 @@ class FurniturePipeline(ImagePipeline):
     def __init__(self, device: Optional[str] = None) -> None:
         super().__init__(device)
         self.detector = Owlv2Detector(device=device)
+        self.clothing = (
+            ClothingEstimator(self.detector, ClothingHead(Config.CLOTHING_MODEL_PATH))
+            if Config.CLOTHING_MODEL_PATH else None
+        )
         self.depth_model = DepthEstimator(device=device)
         self.boxer = BoxerLifter(device=device)
+
+    def _measure(self, image, detections, labels, tag) -> Dict[int, Any]:
+        logger.info("[pipeline] %s stage=Depth.estimate ...", tag)
+        _flush_logs()
+        t0 = time.perf_counter()
+        depth_result = self.depth_model.estimate(image)
+        logger.info(
+            "[pipeline] %s stage=Depth.estimate done: focal_px=%s (%.2fs)",
+            tag,
+            getattr(depth_result, "focal_length_px", None),
+            time.perf_counter() - t0,
+        )
+        _flush_logs()
+
+        logger.info("[pipeline] %s stage=Boxer.lift (%d boxes) ...", tag, len(detections))
+        _flush_logs()
+        t0 = time.perf_counter()
+        obbs = self.boxer.lift(
+            image=image,
+            bboxes_xyxy=detections,
+            labels=labels,
+            depth=depth_result.depth,
+            focal_length_px=depth_result.focal_length_px,
+        )
+        logger.info(
+            "[pipeline] %s stage=Boxer.lift done: %d obbs (%.2fs)",
+            tag,
+            len(obbs),
+            time.perf_counter() - t0,
+        )
+        _flush_logs()
+        return {obb.input_index: obb for obb in obbs}
 
     def process_pil(
         self,
@@ -85,7 +126,7 @@ class FurniturePipeline(ImagePipeline):
         logger.info("[pipeline] %s stage=OWLv2.detect ...", tag)
         _flush_logs()
         t0 = time.perf_counter()
-        det = self.detector.detect(image)
+        det = self.detector.detect(image, clothing_prompts=PROMPTS if self.clothing else None)
         logger.info(
             "[pipeline] %s stage=OWLv2.detect done: %d boxes (%.2fs)",
             tag,
@@ -93,41 +134,22 @@ class FurniturePipeline(ImagePipeline):
             time.perf_counter() - t0,
         )
         _flush_logs()
+        clothes = (
+            list(self.clothing.objects(image, image_id, det["clothing"], scene=det))
+            if self.clothing else []
+        )
         if len(det["boxes"]) == 0:
-            return PipelineResult(image_id=image_id, image_url=image_url, objects=[])
+            return PipelineResult(image_id=image_id, image_url=image_url, objects=clothes)
 
         labels: List[str] = list(det["labels"])
 
-        logger.info("[pipeline] %s stage=Depth.estimate ...", tag)
-        _flush_logs()
-        t0 = time.perf_counter()
-        depth_result = self.depth_model.estimate(image)
-        logger.info(
-            "[pipeline] %s stage=Depth.estimate done: focal_px=%s (%.2fs)",
-            tag,
-            getattr(depth_result, "focal_length_px", None),
-            time.perf_counter() - t0,
-        )
-        _flush_logs()
-
-        logger.info("[pipeline] %s stage=Boxer.lift (%d boxes) ...", tag, len(det["boxes"]))
-        _flush_logs()
-        t0 = time.perf_counter()
-        obbs = self.boxer.lift(
-            image=image,
-            bboxes_xyxy=det["boxes"],
-            labels=labels,
-            depth=depth_result.depth,
-            focal_length_px=depth_result.focal_length_px,
-        )
-        logger.info(
-            "[pipeline] %s stage=Boxer.lift done: %d obbs (%.2fs)",
-            tag,
-            len(obbs),
-            time.perf_counter() - t0,
-        )
-        _flush_logs()
-        obb_by_idx: Dict[int, Any] = {obb.input_index: obb for obb in obbs}
+        try:
+            obb_by_idx = self._measure(image, det["boxes"], labels, tag)
+        except (RuntimeError, ValueError, ArithmeticError):
+            # A failed 3D stage does not invalidate the independently detected
+            # regions. Leave dimensions unset so the app flags the missing load.
+            logger.exception("[pipeline] %s measurement failed, preserving detections", tag)
+            obb_by_idx = {}
 
         objects: List[DetectedObject] = []
         for i, box in enumerate(det["boxes"]):
@@ -148,6 +170,7 @@ class FurniturePipeline(ImagePipeline):
                     volume_m3=round(volume_m3, 6),
                 )
             )
+        objects = distinct_cargo(objects + clothes)
         logger.info("[pipeline] %s complete: %d objects", tag, len(objects))
         _flush_logs()
         return PipelineResult(image_id=image_id, image_url=image_url, objects=objects)

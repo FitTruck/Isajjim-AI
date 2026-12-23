@@ -1,0 +1,37 @@
+# Only the host or its HTTPS reverse proxy should reach the AI service.
+name: isajjim-hydrogen
+services:
+  hydrogen:
+    build:
+      context: .
+      target: gemini
+    environment:
+      PIPELINE_MODE: gemini
+      GEMINI_MODEL: gemini-4-hydrogen
+      GEMINI_FALLBACK_MODEL: "${GEMINI_FALLBACK_MODEL-gemini-3.1-flash-lite}"
+      VISION_FALLBACK_ALLOW_REQUESTS: "${VISION_FALLBACK_ALLOW_REQUESTS:-false}"
+      VISION_FALLBACK_HOST: "${VISION_FALLBACK_HOST:-}"
+      VISION_FALLBACK_MODEL: "${VISION_FALLBACK_MODEL:-}"
+      VISION_FALLBACK_API_KEY: "${VISION_FALLBACK_API_KEY:-}"
+      GEMINI_ALLOW_REQUESTS: "${GEMINI_ALLOW_REQUESTS:-false}"
+      GEMINI_CONCURRENCY: "${GEMINI_CONCURRENCY:-2}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:?Missing AI service API key}"
+      AUTH_TOKEN: "${AUTH_TOKEN:?Missing shared internal token}"
+      GEMINI_IMAGE_HOSTS: "${GEMINI_IMAGE_HOSTS:?Missing trusted photo hosts}"
+      CALLBACK_URL_TEMPLATE: "${CALLBACK_URL_TEMPLATE:?Missing backend callback template}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, json, sys
+          conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=3)
+          conn.request("GET", "/health")
+          response = conn.getresponse()
+          sys.exit(response.status != 200 or json.load(response).get("device") != "gemini")
+      interval: 30s
+      timeout: 5s
+      retries: 3

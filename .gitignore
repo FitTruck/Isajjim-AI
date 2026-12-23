@@ -8,6 +8,7 @@ htmlcov/
 
 # venv
 .venv/
+.venv-gemini/
 venv/
 env/
 
@@ -21,7 +22,7 @@ env/
 .idea/
 
 # Model checkpoints / external repos
-boxer/
+/boxer/
 checkpoints/
 *.pt
 *.pth

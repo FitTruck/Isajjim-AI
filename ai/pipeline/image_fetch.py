@@ -6,9 +6,37 @@ import logging
 from typing import Optional
 
 import aiohttp
-from PIL import Image
+from PIL import Image, ImageOps
+from yarl import URL
+
+from ai.config import Config
 
 logger = logging.getLogger(__name__)
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_GEMINI_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "AVIF")
+
+if Config.PIPELINE_MODE == "gemini":
+    # The dedicated Gemini install includes this decoder for iPhone photos.
+    try:
+        from pillow_heif import register_heif_opener
+    except ImportError:
+        logger.warning("HEIF decoder unavailable. Install requirements-gemini.txt for HEIC support.")
+    else:
+        register_heif_opener()
+        _GEMINI_FORMATS += ("HEIF",)
+
+
+def allowed_gemini_source(url: str) -> bool:
+    """Use the downloader's URL parser. Only trusted HTTPS origins may supply pixels."""
+    try:
+        parsed = URL(url)
+        return (
+            parsed.scheme == "https" and parsed.port == 443
+            and parsed.raw_user is None and parsed.raw_password is None
+            and parsed.raw_host in Config.GEMINI_IMAGE_HOSTS
+        )
+    except ValueError:
+        return False
 
 
 class ImageFetcher:
@@ -21,6 +49,8 @@ class ImageFetcher:
         self.session = session
 
     async def fetch_async(self, url: str) -> Optional[Image.Image]:
+        if Config.PIPELINE_MODE == "gemini" and not allowed_gemini_source(url):
+            return None
         if url.startswith("file://") or (url.startswith("/") and not url.startswith("//")):
             return await asyncio.to_thread(self._load_local, url.removeprefix("file://"))
 
@@ -39,16 +69,30 @@ class ImageFetcher:
 
     async def _download(self, session: aiohttp.ClientSession, url: str) -> Optional[bytes]:
         timeout = aiohttp.ClientTimeout(total=self.timeout)
-        async with session.get(url, timeout=timeout) as response:
+        remote = Config.PIPELINE_MODE == "gemini"
+        async with session.get(url, timeout=timeout, allow_redirects=not remote) as response:
             if response.status != 200:
                 logger.warning("Image download failed: HTTP %d", response.status)
                 return None
-            return await response.read()
+            if not remote:
+                return await response.read()
+            if (response.content_length or 0) > _MAX_IMAGE_BYTES:
+                return None
+            body = bytearray()
+            async for chunk in response.content.iter_chunked(64 * 1024):
+                if len(body) + len(chunk) > _MAX_IMAGE_BYTES:
+                    return None
+                body.extend(chunk)
+            return bytes(body)
 
     @staticmethod
     def _decode(source: str | io.BytesIO) -> Image.Image:
-        with Image.open(source) as image:
-            return image.convert("RGB")
+        remote = Config.PIPELINE_MODE == "gemini"
+        formats = _GEMINI_FORMATS if remote else None
+        with Image.open(source, formats=formats) as image:
+            if remote and image.width * image.height > 25_000_000:
+                raise ValueError("Image too large")
+            return ImageOps.exif_transpose(image).convert("RGB")
 
     @staticmethod
     def _load_local(path: str) -> Optional[Image.Image]:

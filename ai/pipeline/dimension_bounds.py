@@ -162,6 +162,21 @@ _SKIP = {
 }
 
 
+def severe_dimension_outlier(label: str, width: float, depth: float, height: float) -> bool:
+    """Flag only gross violations of the physical priors, without clamping a measurement."""
+    bounds = _BOUNDS.get(label)
+    if not bounds:
+        return False
+    long, short = max(width, depth), min(width, depth)
+    # A sectional's short axis can include a full chaise, unlike a straight sofa.
+    if label == "sofa":
+        bounds = {**bounds, "short": (bounds["short"][0], bounds["long"][1])}
+    return any(
+        value < 0.5 * bounds[axis][0] or value > 2 * bounds[axis][1]
+        for value, axis in ((long, "long"), (short, "short"), (height, "height"))
+    )
+
+
 def _fix(value: float, rng: Range, axis: str, label: str) -> Tuple[float, Optional[str]]:
     lo, hi = rng
     if lo <= value <= hi:

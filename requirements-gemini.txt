@@ -1,0 +1,5 @@
+# Gemini uses the standard library for model requests. Both images use headless OpenCV.
+-r requirements-runtime.txt
+opencv-python-headless>=4.8.0
+pillow>=11.3.0
+pillow-heif>=1.0.0

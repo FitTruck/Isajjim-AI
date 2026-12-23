@@ -1,20 +1,44 @@
 """Public entry points shared by the API and the evaluation scripts."""
 
+from importlib import import_module
+
 from ai.config import Config
 
 from .base import DetectedObject, ImagePipeline, PipelineResult
-from .boxer_lifter import BoxerLifter, BoxerObb
-from .depth_estimation import DepthEstimator
-from .fake_pipeline import FakePipeline
-from .furniture_pipeline import FurniturePipeline
 from .image_fetch import ImageFetcher
-from .owlv2_detection import Owlv2Detector
+
+# Keep public imports such as `from ai.pipeline import BoxerLifter` available
+# without loading model dependencies when routes import the shared contract.
+_LAZY_CLASSES = {
+    "BoxerLifter": ".boxer_lifter",
+    "BoxerObb": ".boxer_lifter",
+    "DepthEstimator": ".depth_estimation",
+    "FakePipeline": ".fake_pipeline",
+    "FurniturePipeline": ".furniture_pipeline",
+    "GeminiPipeline": ".gemini_pipeline",
+    "Owlv2Detector": ".owlv2_detection",
+}
+
+
+def __getattr__(name: str):
+    if name not in _LAZY_CLASSES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(_LAZY_CLASSES[name], __name__), name)
 
 
 def create_pipeline(device=None) -> ImagePipeline:
-    """Build a fully functional server pipeline for one device."""
-    if Config.pipeline_mode() == "fake":
+    """Build a fully functional server pipeline for one pool slot."""
+    mode = Config.pipeline_mode()
+    if mode == "fake":
+        from .fake_pipeline import FakePipeline
+
         return FakePipeline(device=device)
+    if mode == "gemini":
+        from .gemini_pipeline import GeminiPipeline
+
+        return GeminiPipeline(device=device)
+    from .furniture_pipeline import FurniturePipeline
+
     pipeline = FurniturePipeline(device=device)
     # Research scripts may inspect a missing net, but a server must never
     # advertise a device that can only return zero dimensions.
@@ -26,11 +50,7 @@ def create_pipeline(device=None) -> ImagePipeline:
 __all__ = [
     "ImagePipeline",
     "ImageFetcher",
-    "Owlv2Detector",
-    "DepthEstimator",
-    "BoxerLifter",
-    "BoxerObb",
-    "FurniturePipeline",
+    *_LAZY_CLASSES,
     "DetectedObject",
     "PipelineResult",
     "create_pipeline",

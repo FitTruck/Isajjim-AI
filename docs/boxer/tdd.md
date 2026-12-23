@@ -1,6 +1,6 @@
-# boxer-Isajjim 기술 설계 문서 (TDD)
+# Boxer 모드 기술 설계 문서 (TDD)
 
-> 본 문서는 `boxer-Isajjim` 저장소의 실제 코드 (`ai/`, `api/`, `tests/`)를 기반으로
+> 본 문서는 `Isajjim-AI` 저장소의 Boxer 모드 실제 코드 (`ai/`, `api/`, `tests/`)를 기반으로
 > 작성된 기술 설계 문서다. 모든 파일/심볼 참조는 `path:line` 형식으로 표기되어
 > 코드와 직접 대응시킬 수 있다.
 
@@ -8,14 +8,14 @@
 
 ## 1. 개요
 
-`boxer-Isajjim`은 가구 이미지에서 **3D 회전 경계 박스(OBB)** 와 **절대 치수·부피**를
-산출하는 FastAPI 기반 AI 추론 서버다.
+Boxer 모드는 가구 이미지에서 **3D 회전 경계 박스(OBB)** 와 **절대 치수·부피**를
+산출한다. Gemini 모드는 [별도 문서](../gemini/guide.md)에서 다룬다.
 
-- **차별점**: SAM-3D + Gaussian Splat 기반 파이프라인 (Isajjim-AI)과 달리,
+- **차별점**: SAM-3D + Gaussian Splat 기반의 이전 AI 서버와 달리,
   Meta `BoxerNet`이 직접 metric 단위의 3D OBB를 출력한다.
   → PLY 파일 생성·GCS 업로드·`ply_url` 응답 필드 모두 제거됨.
 - **입력**: Firebase Storage URL (다중 이미지).
-- **출력**: `{label, width(mm), depth(mm), height(mm), center_x, center_y}` 리스트.
+- **출력**은 물건 ID, 위치, 신뢰도, 측정 상태와 유효한 치수 또는 의류 포장량을 담은 [사진별 관측](../photo-items.md) 목록이다.
 - **호출 모델**: 비동기 callback(`/analyze-furniture`) 하나. 백엔드가 쓰는 유일한 분석 엔드포인트다.
 
 ---
@@ -63,6 +63,10 @@ class DetectedObject:
     depth_mm: float = 0.0
     height_mm: float = 0.0
     volume_m3: float = 0.0
+    object_id: Optional[str] = None
+    match_method: str = "ORIGINAL"
+    clothing: Optional[dict] = None
+    clothing_crop_score: float = 0.0  # 침구와 겹친 옷의 내부 확인 점수
 ```
 
 `FurniturePipeline.__init__()`는 디바이스 문자열을 받아 `Owlv2Detector`,
@@ -78,6 +82,7 @@ class DetectedObject:
 
 1. `Owlv2Detector.detect()` → 큐레이션된 LVIS+ 클래스로 chunked OWLv2 추론,
    chunk 간 class-agnostic NMS 병합.
+   의류 기능을 켜면 [침구와 겹친 옷더미](clothing.md#침구와-겹친-옷더미)의 확대 영상에서 탐지와 포장량 계산이 특징을 공유한다. 확인 점수는 콜백에 포함하지 않는다.
 2. `DepthEstimator.estimate()` → metric depth + (Depth Pro인 경우) `focal_length_px`.
 3. `BoxerLifter.lift()` → `BoxerObb` 리스트 (각 OBB는 `input_index`로 원본
    detection을 가리킴).
@@ -252,6 +257,7 @@ class AnalyzeFurnitureRequest(BaseModel):
 ```
 
 - `min_length=1` / `max_length=20` 검증 → 빈 리스트 또는 21개 이상은 Pydantic 422 응답.
+- 사진 ID는 양수이며 요청 안에서 중복될 수 없다. 다른 ID로 제출한 같은 사진은 처리할 수 있다.
 
 ### 5.3 라우트 (`api/routes/furniture.py`)
 
@@ -269,7 +275,8 @@ class AnalyzeFurnitureRequest(BaseModel):
 |---|---|
 | 준비된 장치가 없음 | `{"error": "AI pipeline is not ready"}` |
 | 모든 사진의 다운로드 또는 추론 실패 | `{"error": "All images failed to process"}` |
-| 한 장 이상 분석 성공 | 모든 사진 ID를 유지하며 실패한 사진은 `objects: []`로 전송 |
+| 일부 사진 처리 실패 | `{"error":"Some images failed to process"}` |
+| 탐지 성공 후 치수 측정 실패 | 해당 관측을 `UNMEASURED`로 표시하고 치수 필드를 생략 |
 | 정상 분석했으나 검출된 가구 없음 | 해당 사진은 성공으로 집계하고 `objects: []`로 전송 |
 
 ### 5.4 콜백 (`api/services/callback.py`)
@@ -417,6 +424,11 @@ markers =
       "objects": [
         {
           "label": "sofa",
+          "object_id": "101:0",
+          "match_method": "ORIGINAL",
+          "confidence": 0.88,
+          "bbox_xyxy": [140.5, 180, 940.5, 540],
+          "measurement_status": "MEASURED",
           "width": 1850.0,
           "depth": 920.0,
           "height": 870.0,
@@ -490,7 +502,7 @@ BoxerNet 로드를 확인한다. 가중치 없이 실행하는 E2E는 `PIPELINE_
 
 > callback 치수가 비현실적(예: 소파 `3.8m × 0.26m`)으로 나오던 문제를 추적한 결과,
 > 오차의 주범은 **검출기가 아니라 단일 이미지 3D lift의 카메라 자세(pose)** 였다.
-> 상세 실험 노트: `docs/experiments/owlv2-vs-sam3-and-geometry.md`.
+> 상세 실험 노트: [검출기 비교와 3D 기하](owlv2-vs-sam3-and-geometry.md).
 
 ### 12.1 (핵심) 중력 정렬 pose — `ai/pipeline/boxer_lifter.py`
 
@@ -586,7 +598,7 @@ w_mm, d_mm, h_mm, corrections = sanitize_dims(label, w_mm, d_mm, h_mm)  # proces
 
 > 후속(2026-06): footprint 역전 버그 수정 + prob 가중 연속 융합 모드
 > (`SANITIZE_MODE=fused`, opt-in) + 세탁기/건조기/TV bounds 실측 교정.
-> 상세는 `docs/optimization/opt.md` A-5/A-6.
+> 상세는 [최적화 기록](opt.md) A-5/A-6.
 
 ---
 
