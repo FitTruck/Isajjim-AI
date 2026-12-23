@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Pre-commit hook: keep docs/tdd/tdd.md in sync with code changes.
+# Pre-commit hook: keep docs/boxer/tdd.md in sync with code changes.
 #
 # Flow:
-#   1. If no staged .py file under ai/ or api/, exit 0 (nothing to do).
+#   1. If no staged .py file under boxer/, common/ or api/, exit 0 (nothing to do).
 #   2. Otherwise, invoke `claude -p` non-interactively. Claude reads the staged
-#      diff + current docs/tdd/tdd.md, edits the doc if anything is stale, and
+#      diff + current docs/boxer/tdd.md, edits the doc if anything is stale, and
 #      prints either "NO_UPDATE_NEEDED" or "UPDATED".
 #   3. If the doc was modified, stage it so the commit includes the sync.
 #
@@ -21,7 +21,7 @@ if [[ "${SKIP_DOC_SYNC:-0}" == "1" ]]; then
 fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-DOC_PATH="docs/tdd/tdd.md"
+DOC_PATH="docs/boxer/tdd.md"
 MAX_DIFF_LINES="${DOC_SYNC_MAX_DIFF:-1500}"
 TIMEOUT_SECONDS="${DOC_SYNC_TIMEOUT:-180}"
 
@@ -34,7 +34,7 @@ while IFS= read -r _line; do
     [[ -n "$_line" ]] && STAGED_CODE+=("$_line")
 done < <(
     git diff --cached --name-only --diff-filter=ACMR \
-        | grep -E '^(ai|api)/.*\.py$' || true
+        | grep -E '^(boxer|common|api)/.*\.py$' || true
 )
 
 if [[ ${#STAGED_CODE[@]} -eq 0 ]]; then
@@ -57,14 +57,14 @@ DIFF_LINE_COUNT="$(printf '%s\n' "$DIFF_CONTENT" | wc -l)"
 
 if [[ "$DIFF_LINE_COUNT" -gt "$MAX_DIFF_LINES" ]]; then
     echo "[doc-sync] staged diff is ${DIFF_LINE_COUNT} lines (> ${MAX_DIFF_LINES}); skipping auto-sync." >&2
-    echo "[doc-sync] review docs/tdd/tdd.md manually or set DOC_SYNC_MAX_DIFF higher." >&2
+    echo "[doc-sync] review docs/boxer/tdd.md manually or set DOC_SYNC_MAX_DIFF higher." >&2
     exit 0
 fi
 
 PROMPT=$(cat <<EOF
-You are a documentation maintainer for the boxer-Isajjim repo.
+You are a documentation maintainer for the Isajjim-AI repo.
 
-The following Python files in ai/ or api/ are about to be committed:
+The following Python files in boxer/, common/ or api/ are about to be committed:
 $(printf -- '- %s\n' "${STAGED_CODE[@]}")
 
 Staged unified diff (from \`git diff --cached\`):
@@ -73,7 +73,7 @@ ${DIFF_CONTENT}
 \`\`\`
 
 Your task:
-1. Read the current technical design doc at docs/tdd/tdd.md.
+1. Read the current technical design doc at docs/boxer/tdd.md.
 2. The doc references code with \`path:line\` citations and describes
    behavior, data flow, env vars, API endpoints, and architecture. Check
    whether any of the staged changes invalidate the doc:
@@ -82,7 +82,7 @@ Your task:
    - Changed default values or behavior described in the doc.
    - New stages, new config flags, new dependencies.
    - Line-number citations that point past the new end-of-file.
-3. If updates are needed, use the Edit tool to fix docs/tdd/tdd.md.
+3. If updates are needed, use the Edit tool to fix docs/boxer/tdd.md.
    Keep changes surgical — only update what the staged diff actually breaks.
    Do NOT rewrite the whole doc. Do NOT add speculative content.
 4. If nothing needs updating, do not edit any file.
@@ -95,7 +95,7 @@ EOF
 )
 
 # --- 3. Run claude (best-effort, never block the commit) -------------------
-echo "[doc-sync] checking docs/tdd/tdd.md against staged changes (timeout=${TIMEOUT_SECONDS}s)..." >&2
+echo "[doc-sync] checking docs/boxer/tdd.md against staged changes (timeout=${TIMEOUT_SECONDS}s)..." >&2
 
 CLAUDE_OUTPUT="$(
     timeout "${TIMEOUT_SECONDS}" claude -p "$PROMPT" \
@@ -111,12 +111,12 @@ CLAUDE_OUTPUT="$(
 # --- 4. If the doc changed on disk, stage it -------------------------------
 if ! git diff --quiet -- "$DOC_PATH"; then
     git add -- "$DOC_PATH"
-    echo "[doc-sync] ✓ docs/tdd/tdd.md updated and staged." >&2
+    echo "[doc-sync] ✓ docs/boxer/tdd.md updated and staged." >&2
 elif grep -q "UPDATED" <<<"$CLAUDE_OUTPUT"; then
     # Claude claimed UPDATED but no diff — log and move on.
     echo "[doc-sync] claude reported UPDATED but no file changes detected." >&2
 else
-    echo "[doc-sync] ✓ docs/tdd/tdd.md already in sync." >&2
+    echo "[doc-sync] ✓ docs/boxer/tdd.md already in sync." >&2
 fi
 
 exit 0

@@ -2,11 +2,11 @@
 
 from typing import List
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ImageUrlItem(BaseModel):
-    id: int
+    id: int = Field(gt=0)
     url: str
 
 
@@ -18,4 +18,11 @@ class AnalyzeFurnitureRequest(BaseModel):
 
     estimate_id: int
     image_urls: List[ImageUrlItem] = Field(..., min_length=1, max_length=20)
+
+    @field_validator("image_urls")
+    @classmethod
+    def distinct_ids(cls, images: List[ImageUrlItem]) -> List[ImageUrlItem]:
+        if len({image.id for image in images}) != len(images):
+            raise ValueError("Each photo needs a unique image id")
+        return images
 

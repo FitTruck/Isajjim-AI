@@ -1,8 +1,4 @@
-"""FastAPI application entry point.
-
-Lifespan:
-- Initialize GPU pool (one FurniturePipeline = OWLv2 + Depth + Boxer per GPU)
-"""
+"""FastAPI entry point. Initialize one pipeline per local device or remote slot."""
 
 import logging
 import os
@@ -12,12 +8,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 
-# Make `ai` importable when running from repo root or `uvicorn api:app`.
+# Make the sibling packages importable when running from repo root or `uvicorn api:app`.
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from api.config import CALLBACK_TIMEOUT_SECONDS, CALLBACK_URL_TEMPLATE, X_INTERNAL_TOKEN
+from api.config import CALLBACK_TIMEOUT_SECONDS, CALLBACK_URL_TEMPLATE, X_INTERNAL_TOKEN, validate_gemini_access
+from common.config import Config
+from common.gpu_pool_manager import initialize_gpu_pool, shutdown_gpu_pool
 from api.routes import furniture_router, health_router
 
 logging.basicConfig(
@@ -28,19 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    token_status = (
-        f"set ({len(X_INTERNAL_TOKEN)} chars)"
-        if X_INTERNAL_TOKEN
-        else "MISSING — backend will reject callbacks"
-    )
-    logger.info("=" * 64)
-    logger.info("Boxer AI server starting up")
-    logger.info("  log level             : %s", os.environ.get("LOG_LEVEL", "INFO"))
-    logger.info("  callback URL template : %s", CALLBACK_URL_TEMPLATE)
-    logger.info("  callback timeout (s)  : %s", CALLBACK_TIMEOUT_SECONDS)
-    logger.info("  AUTH_TOKEN            : %s", token_status)
+def _log_torch_info():
     # torch / CUDA build info — cuBLASLt 'cublasLtCreate' aborts usually mean the
     # torch-bundled CUDA libs mismatch the driver/runtime. Print versions to diagnose.
     try:
@@ -54,45 +40,60 @@ async def lifespan(app: FastAPI):
             logger.info("  CUDA capability       : %s", torch.cuda.get_device_capability(0))
     except Exception as e:
         logger.warning("  torch/CUDA info unavailable: %s", e)
-    from ai.config import Config
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    token_status = (
+        f"set ({len(X_INTERNAL_TOKEN)} chars)"
+        if X_INTERNAL_TOKEN
+        else "MISSING — backend will reject callbacks"
+    )
     # An unknown mode is a deployment error: refuse to start instead of serving nothing.
-    logger.info("  pipeline mode         : %s", Config.pipeline_mode())
+    mode = Config.pipeline_mode()
+    if mode == "gemini":
+        validate_gemini_access()
+    logger.info("=" * 64)
+    logger.info("Boxer AI server starting up")
+    logger.info("  log level             : %s", os.environ.get("LOG_LEVEL", "INFO"))
+    logger.info("  callback configured   : %s", bool(CALLBACK_URL_TEMPLATE))
+    logger.info("  callback timeout (s)  : %s", CALLBACK_TIMEOUT_SECONDS)
+    logger.info("  AUTH_TOKEN            : %s", token_status)
+    if mode != "gemini":
+        _log_torch_info()
+    logger.info("  pipeline mode         : %s", mode)
     logger.info("=" * 64)
 
     try:
-        from ai.gpu import initialize_gpu_pool
-        from ai.pipeline import create_pipeline
+        from api.pipelines import create_pipeline
 
         devices = Config.get_available_devices() or ["cpu"]
-        logger.info("Initializing GPU pool on devices: %s", devices)
+        logger.info("Initializing pipeline slots: %s", devices)
         pool = initialize_gpu_pool(devices)
-        await pool.initialize_pipelines(
-            create_pipeline,
-            skip_on_error=True,
-        )
+        # All Gemini slots share one configuration. A failure cannot be
+        # recovered by trying another device.
+        await pool.initialize_pipelines(create_pipeline, skip_on_error=mode != "gemini")
         ready = pool.ready_devices
         failed = [d for d in devices if not pool.has_pipeline(d)]
-        logger.info("GPU pool ready — pipelines on: %s", ready or "NONE")
+        logger.info("Pipeline pool ready: %s", ready or "NONE")
         if failed:
             logger.warning("Pipelines failed to initialize on: %s", failed)
     except Exception as e:
+        if mode == "gemini":
+            await shutdown_gpu_pool()
+            raise
         logger.exception("Pipeline pre-initialization failed: %s", e)
 
     logger.info("Startup complete")
-    yield
-
     try:
-        from ai.gpu import shutdown_gpu_pool
-
+        yield
+    finally:
         await shutdown_gpu_pool()
-    except Exception as e:
-        logger.warning(f"Shutdown cleanup failed: {e}")
 
 
 app = FastAPI(
     title="Boxer Furniture Analysis API",
-    description="OWLv2 + Depth Pro + BoxerNet 3D OBB lifting (no PLY/GCS).",
+    description="Furniture analysis with OWLv2 + Depth Pro + BoxerNet or Gemini.",
     version="1.0.0",
     lifespan=lifespan,
 )

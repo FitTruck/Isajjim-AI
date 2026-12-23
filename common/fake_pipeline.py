@@ -1,0 +1,51 @@
+"""Deterministic stand-in for FurniturePipeline, for cross-service E2E tests.
+
+Enabled only with PIPELINE_MODE=fake. Images are still downloaded through the
+real ImageFetcher, so storage URL and access problems surface as they would in
+production. Only model inference is replaced by fixed objects, which lets the
+whole system run on a CPU-only CI machine in seconds.
+"""
+
+from typing import Optional, Tuple
+
+from PIL import Image
+
+from common.base import DetectedObject, ImagePipeline, PipelineResult
+
+# label (OWLv2 vocabulary), width/depth/height in mm, box as a fraction of the image.
+FAKE_OBJECTS: Tuple[Tuple[str, float, float, float, Tuple[float, float, float, float]], ...] = (
+    ("sofa", 2000.0, 900.0, 850.0, (0.05, 0.40, 0.55, 0.90)),
+    ("dining table", 1600.0, 900.0, 750.0, (0.55, 0.35, 0.95, 0.85)),
+)
+
+
+class FakePipeline(ImagePipeline):
+    """Same interface as FurniturePipeline; returns FAKE_OBJECTS for every image."""
+
+    def __init__(self, device: Optional[str] = None) -> None:
+        super().__init__(device or "cpu")
+
+    def process_pil(
+        self,
+        image: Image.Image,
+        image_id: Optional[int] = None,
+        image_url: Optional[str] = None,
+    ) -> PipelineResult:
+        width, height = image.size
+        objects = []
+        for label, w_mm, d_mm, h_mm, (x0, y0, x1, y1) in FAKE_OBJECTS:
+            box = [x0 * width, y0 * height, x1 * width, y1 * height]
+            objects.append(
+                DetectedObject(
+                    image_id=image_id,
+                    label=label,
+                    confidence=1.0,
+                    bbox_xyxy=box,
+                    center_xy=((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0),
+                    width_mm=w_mm,
+                    depth_mm=d_mm,
+                    height_mm=h_mm,
+                    volume_m3=round(w_mm * d_mm * h_mm / 1e9, 6),
+                )
+            )
+        return PipelineResult(image_id=image_id, image_url=image_url, objects=objects)

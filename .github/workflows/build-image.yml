@@ -229,7 +229,7 @@ jobs:
             --gpus all \
             --restart unless-stopped \
             -p 8000:8000 \
-            -v "\$BOXER_DIR:/app/boxer:ro" \
+            -v "\$BOXER_DIR:/app/third_party/boxer:ro" \
             -e AUTH_TOKEN="\$AUTH_TOKEN" \
             -e HF_TOKEN="\$HF_TOKEN" \
             "\$IMAGE"
